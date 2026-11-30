@@ -474,6 +474,45 @@ def stand_still_body_speed(env, command_name: str, threshold: float = 0.05,
 
 
 # ─────────────────────────────────────────────────────────────
+#  99-61: 멈추는 순간 벌 — 명령이 걷기 → 거의 0 으로 바뀐 뒤 window 초 동안만 몸통 수평 빠르기 (m/s · 몸 좌표).
+#  왜 (99-57 · 59 · 60): 99Y 의 꼼지락은 "멈추는 순간 아래로 3 cm 남짓" 이 정하고, 99Y5c 는 내려가다 참에 막 들어서 서라는 말에 밀리다 뒤집힘.
+#      99X 의 서 있기 몸통 벌 (−10 · 서 있는 내내) 은 멈추는 거리를 줄이지 못함 → 멈추는 순간에만 더 세게 (flat_env_cfg 의 STOP_V_W).
+#  개마다 "거의 0 이 된 뒤 지난 초" 를 이 함수가 셈 (판 처음 · 이미 서 있던 개는 셈하지 않음).
+# ─────────────────────────────────────────────────────────────
+_STOPT = {"t": None, "prev": None, "said": False}
+
+
+def stop_transient_speed(env, command_name: str, threshold: float = 0.05, window: float = 1.0,
+                         asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """명령 (|앞 · 옆| + |회전|) 이 threshold 아래로 막 내려온 뒤 window 초 동안인 개의 몸통 수평 빠르기 · 나머지 개는 0 (99-61)."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    still = (torch.norm(cmd[:, :2], dim=1) + torch.abs(cmd[:, 2])) < threshold
+    n = still.numel()
+    st = _STOPT
+    if st["t"] is None or st["t"].numel() != n:
+        st["t"] = torch.full((n,), 1e3, device=still.device)
+        st["prev"] = torch.ones(n, dtype=torch.bool, device=still.device)
+    dt = float(env.step_dt)
+    eb = env.episode_length_buf
+    eb = eb.torch if hasattr(eb, "torch") else eb
+    fresh = eb <= 1                                            # 판 처음 — 걷다가 멈춘 것이 아님
+    new = still & ~st["prev"] & ~fresh
+    st["t"] = torch.where(new, torch.zeros_like(st["t"]), st["t"] + dt)
+    st["t"] = torch.where(fresh, torch.full_like(st["t"], 1e3), st["t"])
+    st["prev"] = still.clone()
+    on = still & (st["t"] < window)
+    v = asset.data.root_lin_vel_b
+    v = v.torch if hasattr(v, "torch") else v
+    v = torch.norm(v[:, :2], dim=1)
+    if not st["said"]:
+        st["said"] = True
+        print(f"[멈추는 순간 벌] stop_transient_speed · 명령이 {threshold:g} 아래로 막 내려온 뒤 {window:g}초 동안의 몸통 수평 빠르기 (m/s) · "
+              f"지금 그런 개 {int(on.sum())} / {n} (README 99-61)", flush=True)
+    return on.float() * v
+
+
+# ─────────────────────────────────────────────────────────────
 #  99-31: 걸음 고르기 벌 — 네 발의 "지난번 공중에 있던 시간" · "지난번 디뎌 있던 시간" 이 서로 다른 만큼 (분산 · 0.5초에서 자름).
 #  Isaac Lab 의 Spot 레시피 (air_time_variance_penalty) 와 같은 셈 + **걷는 개만** (명령이 threshold 넘는 개 · 서 있는 개는 발 디딤 벌이 맡음).
 #  왜 (99-28 · 99-30): 99U 의 세 씨앗 모두 7a (걸음 수의 쏠림) 에서 걸림 — 어느 다리만 잔걸음을 더 함 (a 앞 좌우 · c 뒤 좌우 · 셋 다 뒤 > 앞).

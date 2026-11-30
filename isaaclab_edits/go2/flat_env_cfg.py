@@ -382,6 +382,7 @@ GUIDE_STILL_JV = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.gu
 GUIDE_STILL_AIR = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stand_still_feet_air"     # 99-22
 GUIDE_AIR_VAR = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:feet_air_time_variance"   # 99-31
 GUIDE_STILL_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stand_still_body_speed"   # 99-55
+GUIDE_STOP_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stop_transient_speed"     # 99-61
 GUIDE_PAUSE_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuidePauseVelocityCommand"   # 98-1
 GUIDE_SCRATCH_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchVelocityCommand"  # 99-1 · 99B
 GUIDE_SCRATCH_A_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAVelocityCommand"  # 99-4 · 99A
@@ -834,6 +835,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         #     99W 의 단 끝 멈춤 + 내려가는 계단 위 (앞 바닥이 뒤보다 8 cm 넘게 낮음) 의 걷는 개가 초마다 0.25 몫으로 1~3초 섰다가 다시 감.
         #     왜: 꼼지락은 주로 내려가기 기다림 · 거의 늘 아래쪽으로 (99-57). EDGE99 와 함께만. 첫머리에 "[내려가다 멈춤] …" 줄.
         DOWN99 = False
+        #   STOP_V_W          멈추는 순간 벌 (README 99-61) — 명령이 걷기 → 거의 0 이 된 뒤 1초 동안의 몸통 수평 빠르기 (m/s) 의 무게 · 0.0 = 끔(기본).
+        #     왜: 99Y 의 꼼지락은 "멈추는 순간 아래로 밀림" 이 정함 (99-59) · 99Y5c 는 참에 막 들어서 멈추다 뒤집힘 (99-60).
+        #     SCRATCH99 와 함께만 · 다른 새 벌처럼 SCRATCH99_RAMP 번째에 올림. 첫머리에 "[멈추는 순간 벌] …" 줄 둘.
+        STOP_V_W = 0.0
+        if STOP_V_W and not SCRATCH99:
+            raise ValueError("STOP_V_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-61)")
         if DOWN99 and not EDGE99:
             raise ValueError("DOWN99 는 EDGE99 = True 와 함께만 씁니다 (README 99-58)")
         if STILL_V_W and not SCRATCH99:
@@ -962,6 +969,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
                 _scratch_goal["feet_air_var"] = AIRVAR_W
                 print(f"[걸음 고르기 벌] feet_air_var 무게 {AIRVAR_W:g} · "
                       + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-31)", flush=True)
+            if STOP_V_W:                        # 99-61: 멈추는 순간 벌 — 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림
+                self.rewards.stop_transient = _RT99(func=GUIDE_STOP_V, weight=(_tiny if SCRATCH99_RAMP else STOP_V_W),
+                                                    params={"command_name": "base_velocity", "threshold": 0.05, "window": 1.0})
+                _scratch_goal["stop_transient"] = STOP_V_W
+                print(f"[멈추는 순간 벌] stop_transient 무게 {STOP_V_W:g} · 1초 · "
+                      + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-61)", flush=True)
             if STILL_V_W:                       # 99-55: 서 있기 몸통 벌 — 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림
                 self.rewards.stand_still_vel = _RT99(func=GUIDE_STILL_V, weight=(_tiny if SCRATCH99_RAMP else STILL_V_W),
                                                      params={"command_name": "base_velocity", "threshold": 0.05})
