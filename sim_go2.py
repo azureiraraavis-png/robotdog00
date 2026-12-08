@@ -386,6 +386,9 @@ ap.add_argument("--sb-pass-vymin", type=float, default=0.0, dest="sb_pass_vymin"
                 help="단 위에서 비켜 서는 동안 목표까지 2 cm 넘게 남았으면 옆 명령을 이만큼 (m/s) 아래로는 안 줄임 · 0 = 끔 (기본 · 줄과의 차 × lane-vy 그대로) · README 86-3")
 ap.add_argument("--sb-pass-shift", type=float, default=0.20, dest="sb_pass_shift",
                 help="--sb-pass 에서 단 위의 개가 옆으로 비키는 거리 m (기본 0.20 · 0 = 비키지 않고 그 자리에서 기다림 · README 76-11)")
+ap.add_argument("--sb-fall-roll", type=float, default=0.0, dest="sb_fall_roll",
+                help="참 계단의 넘어짐 판정에 '옆으로 누움' 을 더함 (README 99-87): 몸 옆 기울기 |roll| 이 이 각(도)을 1초 넘게 이어서 넘으면 넘어짐 · "
+                     "0 = 끔 (기본 · 옛 판과 같음 — 옆으로 누운 개를 넘어짐으로 안 셈 · 99-84 · 99-86)")
 ap.add_argument("--fall-hold", type=float, default=0.5, dest="fall_hold",
                 help="참 계단의 넘어짐 판정: 몸통-바닥이 0.15 m 아래로 이만큼(초) **이어서** 머물면 넘어짐 (README 76-13 · 기본 0.5) · "
                      "0 = 76-12 까지처럼 한 순간이라도 0.15 m 아래면 넘어짐")
@@ -2977,6 +2980,10 @@ sb_cr_done = []           # 96-4: (시작, 끝, 시작에서 가장 멀어진 m,
 sb_sh_cur = None          # 단 위에서 옆으로 비켜 서는 중 (--sb-pass · shift > 0) — 85-1 · 기록만
 sb_sh_done2 = []          # 85-4: (시작, 끝, 목표 m, 처음 u, 가장 큰 u, 끝 u, 길 따라 m, 높이 m, 사람과 가장 가까운 m) · u = 줄에서 목표 쪽으로 m
 sb_sh_done = []           # 끝난 비켜 서기: (시작 초, 끝 초, 시킨 m, 시킨 쪽으로 간 가장 큰 m, 반대쪽 가장 큰 m, 길 따라 밀린 m, 높이 바뀜 m)
+sb_roll_t0 = None         # 99-87: |roll| 이 --sb-fall-roll 을 넘은 때 (이어지는 동안)
+sb_roll_max = 0.0         # 99-87: 넘어서 이어서 머문 가장 긴 시간 (초)
+sb_roll_peak = 0.0        # 99-87: 가장 큰 |roll| (도 · 재는 구간)
+SB_ROLL_HOLD = 1.0        # 99-87: 이만큼(초) 넘게 이어지면 넘어짐 (99-85 의 tilt.py 와 같은 금)
 sb_fall_t = None          # 처음으로 넘어짐 판정 (fall_hold 초 넘게 0.15 m 아래) 에 든 때 — 그 낮아진 시작 (초 · 84-1 · 기록만)
 sb_offA = sb_offB = None  # 첫 단 · 둘째 단 위에서 그 단의 가운데 줄에서 가장 멀리 벗어난 값 (부호 · m)
 sb_land_in = sb_land_out = None   # 참에 들어선 때 · 다음 단의 첫 칸을 지난 때
@@ -3318,6 +3325,18 @@ while simulation_app.is_running():
                     sb_fall_t = sb_low_t0 - began
             else:
                 sb_low_t0 = None
+            if args.sb_fall_roll > 0.0:              # 99-87: 옆으로 누움 — 앞뒤 (pitch) 는 안 봄 (단 두 칸에 걸쳐 세운 자세와 섞임 · 99-86)
+                _qw, _qx, _qy, _qz = [float(v) for v in q_now]
+                _rl = abs(math.degrees(math.atan2(2 * (_qw * _qx + _qy * _qz), 1 - 2 * (_qx * _qx + _qy * _qy))))
+                sb_roll_peak = max(sb_roll_peak, _rl)
+                if _rl > args.sb_fall_roll:
+                    if sb_roll_t0 is None:
+                        sb_roll_t0 = now
+                    sb_roll_max = max(sb_roll_max, now - sb_roll_t0)
+                    if sb_fall_t is None and now - sb_roll_t0 > SB_ROLL_HOLD:
+                        sb_fall_t = sb_roll_t0 - began
+                else:
+                    sb_roll_t0 = None
         _aS = _py < SB["ymid"]
         if SB["at"] <= _px <= SB["xt"]:
             if _aS and (sb_offA is None or abs(_py) > abs(sb_offA)):
@@ -4010,7 +4029,8 @@ else:
                 return w
             return "참" if w == "참" else f"{w} {k if k <= SB['N'] else k - SB['N']}칸"
         sb_fell = (((sb_clr_min is not None and sb_clr_min < 0.15) if args.fall_hold <= 0.0 else (sb_low_max > args.fall_hold))
-                   or (_ez - sb_ground(_ex, _ey, zref=_ez)) < 0.15)
+                   or (_ez - sb_ground(_ex, _ey, zref=_ez)) < 0.15
+                   or (args.sb_fall_roll > 0.0 and sb_roll_max > SB_ROLL_HOLD))         # 99-87: 옆으로 누움
         if sb_goal_at is not None and not sb_fell:
             verdict = "바닥까지 내려옴" if args.down else "꼭대기까지 오름"
         elif sb_goal_at is not None:
@@ -4053,6 +4073,7 @@ else:
               + (f" · 참 끝 벽까지 남은 거리(몸 중심) {_wall * 100:.0f} cm" if _wall is not None else "")
               + (f" · 몸통-바닥 최저 {sb_clr_min:.3f} m" if sb_clr_min is not None else "")
               + (f" (0.15 m 아래 이어서 가장 길게 {sb_low_max:.2f}초 · 넘어짐 판정 {args.fall_hold:g}초)" if sb_clr_min is not None and sb_clr_min < 0.15 else "")
+              + (f" · 옆 기울기 가장 큰 {sb_roll_peak:.0f}° ({args.sb_fall_roll:g}° 넘게 이어서 가장 길게 {sb_roll_max:.2f}초 · 누움 판정 {SB_ROLL_HOLD:g}초)" if args.sb_fall_roll > 0.0 else "")
               + "   · 줄을 넘긴 때 " + (", ".join(f"{k}번 {t - began:.1f}초" for k, t in sorted(sb_seg_at.items())) or "—"))
         if SB.get("multi"):
             if sb_visits and sb_visits[-1][2] is None:
@@ -4220,6 +4241,7 @@ else:
                 ("sb_creep", ((" ".join(f"{a:.1f}-{b:.1f}:{m_ * 100:.1f}:{l_ * 100:.1f}:" + ("-" if cl is None else f"{cl * 100:.0f}")
                                         for (a, b, m_, l_, cl) in (sb_cr_done + ([(sb_cr_cur["t0"], now - began, sb_cr_cur["mx"], sb_cr_cur["pl"], sb_cr_cur["clr"])] if sb_cr_cur else []))))
                               if (_sbk and SBX is not None and args.sb_react) else "")),   # 96-4 · 시작-끝:시작에서 가장 멀어진 cm:움직인 길이 cm:사람과 가장 가까이 cm (그 자리 기다림만)
+                ("sb_roll", ((f"{sb_roll_max:.2f}/{args.sb_fall_roll:g}:{sb_roll_peak:.0f}" if args.sb_fall_roll > 0.0 else "") if _sbk else "")),   # 99-87 · 옆 기울기 넘어서 이어서 가장 길게 초 / 금 도 : 가장 큰 도 (끄면 빈칸)
             ]
             _os.makedirs(_os.path.dirname(_lp), exist_ok=True)
             _new = not _os.path.exists(_lp)
