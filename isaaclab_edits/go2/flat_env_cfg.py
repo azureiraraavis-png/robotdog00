@@ -813,6 +813,13 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         if REW_GUARD:
             from .go2_guard import install as _guard_install
             _guard_install()
+        #   OBS_GUARD         관측 지킴 (README 99-93) — False = 끔(기본). 켜면 rsl_rl PPO 가 받는 관측의 무한대 · NaN → 0 · ±100 넘으면 자르고,
+        #     관측이나 보상이 비정상인 마리는 보상 0 · 끝난 판으로 (go2_guard.py 의 install_obs · 그 학습 과정 안에서만).
+        #     왜: 한 마리의 물리가 터지면 가치 망이 폭주해 학습이 무너짐 (99U5b · 99P5a · 99N5c 둘 · 99-91). 첫머리에 "[관측 지킴] 켬" 줄.
+        OBS_GUARD = False
+        if OBS_GUARD:
+            from .go2_guard import install_obs as _obs_guard_install
+            _obs_guard_install()
         if STILL_AIR_W and not SCRATCH99:
             raise ValueError("STILL_AIR_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-22)")
         #   AIRVAR_W          걸음 고르기 벌 (README 99-31) — 걷는 개의 네 발 공중 · 디딘 시간 분산의 무게 · 0.0 = 끔(기본).
