@@ -315,6 +315,12 @@ class GuideScratchAEdgeVelocityCommand(GuideScratchAVelocityCommand):
     EDGE_P = 0.5
 
 
+class GuideScratchAEdgeAllVelocityCommand(GuideScratchAEdgeVelocityCommand):
+    """99-95: 99A + 단 끝 멈춤을 매번 — 오르다 앞발이 참에 오르고 뒷발이 아래 단에 남은 때, 걷는 개가 늘 (명령 주기마다 한 번) 1~3초 섰다가 같은 명령으로 다시 감.
+    왜 (99-94): 99N 이 2층 층 계단참 들머리에서 RR 만 한 칸 아래에 남긴 채 굳음 (씨앗 8 · 9) — 바로 그 자세에서 다시 떠나는 연습을 두 배로."""
+    EDGE_P = 1.0
+
+
 class GuideScratchAEdgeDownVelocityCommand(GuideScratchAEdgeVelocityCommand):
     """99-58: 99W 의 명령 + 내려가다 멈춤 — 내려가는 계단 위의 걷는 개가 초마다 0.25 몫으로 1~3초 섰다가 같은 명령으로 다시 감 (명령 주기마다 계단 멈춤 한 번)."""
     DOWN_RATE = 0.25

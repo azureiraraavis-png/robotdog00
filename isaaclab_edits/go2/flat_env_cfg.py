@@ -387,6 +387,7 @@ GUIDE_PAUSE_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2
 GUIDE_SCRATCH_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchVelocityCommand"  # 99-1 · 99B
 GUIDE_SCRATCH_A_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAVelocityCommand"  # 99-4 · 99A
 GUIDE_SCRATCH_AE_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAEdgeVelocityCommand"  # 99-47 · 99A + 단 끝 멈춤
+GUIDE_SCRATCH_AEA_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAEdgeAllVelocityCommand"  # 99-95 · 단 끝 멈춤을 매번
 GUIDE_SCRATCH_AED_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAEdgeDownVelocityCommand"  # 99-58 · + 내려가다 멈춤
 GUIDE_STUMBLE = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:feet_stumble_count"                # 99-1
 GUIDE_RAMP = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:ramp_reward_weight"                     # 99-8
@@ -834,6 +835,9 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         EDGE99 = False
         if EDGE99 and not SCRATCH99:
             raise ValueError("EDGE99 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-47)")
+        #   EDGE_ALL99        단 끝 멈춤을 매번 (README 99-95) — False = 끔(기본). 켜면 명령이 GuideScratchAEdgeAllVelocityCommand (EDGE_P 0.5 → 1.0).
+        #     왜: 99N 이 2층 층 계단참 들머리에서 RR 만 한 칸 아래에 남긴 채 굳음 (99-94). EDGE99 와 함께 · DOWN99 없이만.
+        EDGE_ALL99 = False
         #   STILL_V_W         서 있기 몸통 벌 (README 99-55) — 명령이 거의 0 인 개의 몸통 수평 빠르기 (m/s) 의 무게 · 0.0 = 끔(기본).
         #     왜: 99W5b 는 일곱 가운데 꼼지락 (4) 하나만 못 지남 (99-54). 97 의 stand_still_speed (−1 · 판 전체 −0.01) 와 같은 셈 · 훨씬 세게.
         #     SCRATCH99 와 함께만 · 다른 새 벌처럼 SCRATCH99_RAMP 번째에 올림. 첫머리에 "[서기 몸통 벌] …" 줄 둘.
@@ -850,6 +854,8 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
             raise ValueError("STOP_V_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-61)")
         if DOWN99 and not EDGE99:
             raise ValueError("DOWN99 는 EDGE99 = True 와 함께만 씁니다 (README 99-58)")
+        if EDGE_ALL99 and (not EDGE99 or DOWN99):
+            raise ValueError("EDGE_ALL99 는 EDGE99 = True 와 함께 · DOWN99 없이만 씁니다 (README 99-95)")
         if STILL_V_W and not SCRATCH99:
             raise ValueError("STILL_V_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-55)")
         if SYM99:
@@ -943,7 +949,7 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
                   + f" · 계단 높이 {SCRATCH99_H[0]:g}~{SCRATCH99_H[1]:g} · 기둥 {_pp:g} · 판 {'99B' if SCRATCH99_B else '99A'}", flush=True)
             if EDGE99 and SCRATCH99_B:
                 raise ValueError("EDGE99 는 99A (SCRATCH99_B = False) 와 함께만 씁니다 (README 99-47)")
-            self.commands.base_velocity.class_type = _RS99(GUIDE_SCRATCH_CLASS if SCRATCH99_B else ((GUIDE_SCRATCH_AED_CLASS if DOWN99 else GUIDE_SCRATCH_AE_CLASS) if EDGE99 else GUIDE_SCRATCH_A_CLASS))
+            self.commands.base_velocity.class_type = _RS99(GUIDE_SCRATCH_CLASS if SCRATCH99_B else ((GUIDE_SCRATCH_AED_CLASS if DOWN99 else (GUIDE_SCRATCH_AEA_CLASS if EDGE_ALL99 else GUIDE_SCRATCH_AE_CLASS)) if EDGE99 else GUIDE_SCRATCH_A_CLASS))
             self.commands.base_velocity.ranges.lin_vel_y = (-0.2, 0.2)
             _scratch_goal = {"feet_stumble": STUMBLE_W, "ang_vel_xy_l2": -0.15,
                              "action_rate_l2": 2.0 * self.rewards.action_rate_l2.weight, "feet_slide": -0.25}       # 목표 무게 (99-1)
