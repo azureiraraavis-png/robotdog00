@@ -519,6 +519,31 @@ def stop_transient_speed(env, command_name: str, threshold: float = 0.05, window
 
 
 # ─────────────────────────────────────────────────────────────
+#  99-98: 뒷무릎 펴짐 벌 — 뒷다리 (RL · RR) 의 종아리 관절이 threshold (rad) 보다 펴진 만큼의 합 (rad · 0 아래는 0).
+#  Go2 의 종아리 관절은 −2.72 (가장 굽힘) ~ −0.84 (가장 폄) · 무릎 안쪽 각 = 180° + 관절각 → −1.05 rad ≈ 120°.
+#  왜 (99-97): 99No5c · 99Eo5c 가 2층 층 계단참 들머리에서 굳은 여섯 판 모두 RR 이 한 칸 아래에 남아 종아리 관절이 끝 (132°) 까지 펴진 채
+#      발을 한 번 들었다 앞면에 막힌 뒤 다시 안 듦. 보통의 가 오르기에서도 RR 은 120° 넘게 펴는 때가 3.6 % (RL 0.2 %) — 7b (뒤 무릎 좌우 차) 와 같은 쏠림.
+#      걷는 개 · 서 있는 개 모두 셈 (기다리는 동안 펴진 다리로 서 있는 것도 같은 자세).
+# ─────────────────────────────────────────────────────────────
+_REARK_SAID = [False]
+
+
+def rear_knee_straight(env, threshold: float = -1.05, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """asset_cfg.joint_ids (뒤 종아리 관절 둘) 의 관절각이 threshold 보다 큰 (= 더 펴진) 만큼의 합 (rad) (99-98)."""
+    asset = env.scene[asset_cfg.name]
+    q = asset.data.joint_pos
+    q = q.torch if hasattr(q, "torch") else q
+    q = q[:, asset_cfg.joint_ids]
+    ex = torch.clamp(q - threshold, min=0.0)
+    if not _REARK_SAID[0]:
+        _REARK_SAID[0] = True
+        names = getattr(asset_cfg, "joint_names", None)
+        print(f"[뒷무릎 펴짐 벌] rear_knee_straight · 관절 {q.shape[1]}개 ({names}) · 문턱 {threshold:g} rad · "
+              f"지금 문턱 넘은 관절 {int((ex > 0).sum())} / {ex.numel()} (README 99-98)", flush=True)
+    return ex.sum(dim=1)
+
+
+# ─────────────────────────────────────────────────────────────
 #  99-31: 걸음 고르기 벌 — 네 발의 "지난번 공중에 있던 시간" · "지난번 디뎌 있던 시간" 이 서로 다른 만큼 (분산 · 0.5초에서 자름).
 #  Isaac Lab 의 Spot 레시피 (air_time_variance_penalty) 와 같은 셈 + **걷는 개만** (명령이 threshold 넘는 개 · 서 있는 개는 발 디딤 벌이 맡음).
 #  왜 (99-28 · 99-30): 99U 의 세 씨앗 모두 7a (걸음 수의 쏠림) 에서 걸림 — 어느 다리만 잔걸음을 더 함 (a 앞 좌우 · c 뒤 좌우 · 셋 다 뒤 > 앞).

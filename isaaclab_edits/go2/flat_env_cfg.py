@@ -383,6 +383,7 @@ GUIDE_STILL_AIR = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.g
 GUIDE_AIR_VAR = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:feet_air_time_variance"   # 99-31
 GUIDE_STILL_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stand_still_body_speed"   # 99-55
 GUIDE_STOP_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stop_transient_speed"     # 99-61
+GUIDE_REAR_KNEE = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:rear_knee_straight"   # 99-98
 GUIDE_PAUSE_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuidePauseVelocityCommand"   # 98-1
 GUIDE_SCRATCH_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchVelocityCommand"  # 99-1 · 99B
 GUIDE_SCRATCH_A_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAVelocityCommand"  # 99-4 · 99A
@@ -850,6 +851,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         #     왜: 99Y 의 꼼지락은 "멈추는 순간 아래로 밀림" 이 정함 (99-59) · 99Y5c 는 참에 막 들어서 멈추다 뒤집힘 (99-60).
         #     SCRATCH99 와 함께만 · 다른 새 벌처럼 SCRATCH99_RAMP 번째에 올림. 첫머리에 "[멈추는 순간 벌] …" 줄 둘.
         STOP_V_W = 0.0
+        #   REAR_KNEE_W       뒷무릎 펴짐 벌 (README 99-98) — 뒤 종아리 관절이 −1.05 rad (무릎 안쪽 약 120°) 보다 펴진 만큼 (rad) 의 무게 · 0.0 = 끔(기본).
+        #     왜: 99No5c · 99Eo5c 의 2층 층 계단참 들머리 굳음 — RR 이 끝까지 펴진 다리로 한 칸 아래에 남음 (99-97). 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림.
+        #     SCRATCH99 와 함께만. 첫머리에 "[뒷무릎 펴짐 벌] …" 줄 둘.
+        REAR_KNEE_W = 0.0
+        if REAR_KNEE_W and not SCRATCH99:
+            raise ValueError("REAR_KNEE_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-98)")
         if STOP_V_W and not SCRATCH99:
             raise ValueError("STOP_V_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-61)")
         if DOWN99 and not EDGE99:
@@ -994,6 +1001,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
                 _scratch_goal["stand_still_vel"] = STILL_V_W
                 print(f"[서기 몸통 벌] stand_still_vel 무게 {STILL_V_W:g} · "
                       + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-55)", flush=True)
+            if REAR_KNEE_W:                     # 99-98: 뒷무릎 펴짐 벌 — 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림
+                self.rewards.rear_knee_straight = _RT99(func=GUIDE_REAR_KNEE, weight=(_tiny if SCRATCH99_RAMP else REAR_KNEE_W),
+                                                        params={"threshold": -1.05, "asset_cfg": _SE99("robot", joint_names=["RL_calf_joint", "RR_calf_joint"])})
+                _scratch_goal["rear_knee_straight"] = REAR_KNEE_W
+                print(f"[뒷무릎 펴짐 벌] rear_knee_straight 무게 {REAR_KNEE_W:g} · 문턱 -1.05 rad · "
+                      + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-98)", flush=True)
             print(f"[처음부터 99] 상 · 발 걸림 {STUMBLE_W:g} · 끄덕임 {_scratch_goal['ang_vel_xy_l2']:g} · 행동 급변 {_scratch_goal['action_rate_l2']:g} · 발 미끄럼 -0.25"
                   + (f" · {SCRATCH99_RAMP}번째에 올림 (그 전: 발 걸림 · 발 미끄럼 ≈0 · 끄덕임 {self.rewards.ang_vel_xy_l2.weight:g} · 행동 급변 {self.rewards.action_rate_l2.weight:g})" if SCRATCH99_RAMP else " · 처음부터"), flush=True)
 

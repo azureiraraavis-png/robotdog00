@@ -318,9 +318,10 @@ ap.add_argument("--sb-chamfer", type=float, default=0.0, dest="sb_chamfer",
                 help="가운데 참의 먼 모서리 둘을 직각삼각형으로 깎는 변 길이 m (기본 0 = 안 깎음 · README 69)")
 ap.add_argument("--sb-stop", type=float, default=None, dest="sb_stop",
                 help="참 계단: 목표(꼭대기 · 바닥)에 닿고 이만큼(초) 지나면 판을 일찍 끝냄 (기본 끔 · 일곱 층 판의 시간을 아낌 · README 70)")
-ap.add_argument("--sb-guard", choices=["off", "side", "turn", "push", "push-steer"], default="push-steer", dest="sb_guard",
+ap.add_argument("--sb-guard", choices=["off", "side", "turn", "push", "push-steer", "back", "stand"], default="push-steer", dest="sb_guard",
                 help="참 계단: 멈춤 지키기 (README 71). 4초 동안 15 cm 도 못 가면 → side 옆으로 비키기 · turn 한 바퀴 돌기 · push 세게 밀기"
-                     " · push-steer 세게 밀되 길잡이의 옆 · 방향 바로잡기는 그대로 (71-3). **기본 push-steer** (71-4) · 옛 판을 그대로 다시 하려면 off")
+                     " · push-steer 세게 밀되 길잡이의 옆 · 방향 바로잡기는 그대로 (71-3). **기본 push-steer** (71-4) · 옛 판을 그대로 다시 하려면 off"
+                     " · back 1.5초 뒤로 0.2 m/s (99 계보는 뒤로 걷기를 배운 적 없음) · stand 2초 서 있기 (명령 0 · 배운 멈췄다 가기와 같은 꼴) — 둘 다 README 99-98")
 ap.add_argument("--sb-wait", type=str, default="", dest="sb_wait",
                 help="참 계단 · 여러 층: 가는 길에 멈춰 서서 기다리게 함 (README 72). 쉼표로 — s5 (첫 단 5칸) · mid (가운데 참) · s15 (둘째 단 5칸) · floor (층 계단참). 기본 없음")
 ap.add_argument("--sb-wait-s", type=float, default=10.0, dest="sb_wait_s", help="한 번 기다리는 초 (기본 10)")
@@ -2950,7 +2951,9 @@ SB_SWITCH = 0.30          # 꺾는 곳에서 이만큼 앞에서 다음 줄로 �
 #   푸는 동작은 모두 학습한 명령 범위 안 (앞 0.2~0.5 · 옆 ±0.2 · 회전 ±1.0). 뒤로 걷기는 배운 적이 없어 안 씁니다.
 SB_G_T, SB_G_D, SB_G_MAX = 4.0, 0.15, 3
 SB_G_DO = {"side": (2.0, None), "turn": (2.0 * math.pi, (0.2, 0.0, 1.0)), "push": (3.0, (0.5, 0.0, 0.0)),
-           "push-steer": (3.0, (0.5, None, None))}   # None = 그 순간 길잡이가 셈한 값을 그대로 (71-3)
+           "push-steer": (3.0, (0.5, None, None)),   # None = 그 순간 길잡이가 셈한 값을 그대로 (71-3)
+           "back": (1.5, (-0.2, 0.0, 0.0)),          # 99-98: 물러섰다 다시 — 뒤로 1.5초 (배운 적 없는 명령 · 시험만)
+           "stand": (2.0, (0.0, 0.0, 0.0))}          # 99-98: 섰다 다시 — 명령 0 으로 2초 (단 끝 멈춤 · 멈췄다 가기와 같은 꼴)
 sb_g_hist = []            # (때, x, y) — 지난 SB_G_T 초
 sb_g_act = None           # 푸는 중이면 (시작, 끝, (vx, vy, wz))
 sb_g_n = 0                # 몇 번 풀었나
