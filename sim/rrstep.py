@@ -1,5 +1,6 @@
 # rrstep.py — 99-97: 2층 층 계단참 들머리에서 오른 뒷발 (RR) 을 셈 (읽기만 · numpy 만 · scuff.py 의 계단 모양)
-#   자리: 오르며 B 줄 마지막 단 F1_B9 (윗면 4.6 · x 2.24~2.48) → F1_B10 · 2층 층 바닥 (4.8) · 왼쪽으로 돌아 다음 층으로.
+#   자리: 오르며 B 줄 마지막 단 F1_B9 (윗면 4.6 · x at+0.24~at+0.48) → F1_B10 · 2층 층 바닥 (4.8) · 왼쪽으로 돌아 다음 층으로.
+#   99-100: 계단 시작 자리 at 는 판마다 다름 (나 판 2.0 · 가 판 2.0~2.95) — 자취 첫 줄의 at= 로 셈 (첫 판은 2.0 으로 박아 두어 가 판의 at ≠ 2.0 이 틀렸음).
 #   쓰는 법:  python rrstep.py "경로\*.csv" ...
 #   ① 걸음: 판마다 RR 이 B9 에서 마지막으로 든 때 — 그때 4.8 위에 있던 다른 발 · RR 다리 폄 (엉덩이 관절 ~ 발끝 / 0.426)
 #           · 몸 x · yaw · 든 높이 가장 큰 (발 공 아래 끝 − 4.6 · 20 이 넘어야 올라섬) · 뒤에 올라섰나 (up) · 판 끝까지 (end)
@@ -16,7 +17,6 @@ import scuff as S_  # noqa: E402
 
 R, LC = S_.R_FOOT, S_.L_CALF
 HIP = {0: (0.1934, 0.142), 1: (0.1934, -0.142), 2: (-0.1934, 0.142), 3: (-0.1934, -0.142)}
-RISER_X = 2.24
 
 
 def read(p):
@@ -39,14 +39,15 @@ def read(p):
         top = np.where(ins, allb[:, 5], -1.0).max(1)
         tops.append(np.where(top < -0.5, 0.0, top))
     hip3 = bpos + S_.quat_rot(bq, (HIP[3][0], HIP[3][1], 0.0))
-    return dict(t=t, tips=tips, tops=tops, yaw=yaw, pitch=pitch, roll=roll, bpos=bpos, hip3=hip3)
+    return dict(at=at, t=t, tips=tips, tops=tops, yaw=yaw, pitch=pitch, roll=roll, bpos=bpos, hip3=hip3)
 
 
 def step_one(p):
     d = read(p)
     t, tips, tops, yaw, bpos, hip3 = d["t"], d["tips"], d["tops"], d["yaw"], d["bpos"], d["hip3"]
     P = tips[3]
-    onB9 = (np.abs(tops[3] - 4.6) < 0.01) & (P[:, 0] > 2.24) & (P[:, 0] < 2.48) & (P[:, 1] > 1.0)
+    at = d["at"]
+    onB9 = (np.abs(tops[3] - 4.6) < 0.01) & (P[:, 0] > at + 0.24) & (P[:, 0] < at + 0.48) & (P[:, 1] > 1.0)
     gap = P[:, 2] - R - 4.6
     idx = np.where(onB9)[0]
     nm = os.path.basename(p)
@@ -65,7 +66,7 @@ def step_one(p):
     ext = np.linalg.norm(hip3[ks] - P[ks]) / (2 * 0.213)
     after = "up" if k1 + 1 < len(t) and tops[3][k1 + 1] > 4.7 else ("end" if k1 >= len(t) - 2 else "other")
     return (f"{nm} · B9 {t[k0]:6.1f}~{t[k1]:6.1f}초 · 든 때 {t[ks]:6.1f} · 그때 4.8 위 {who or '-':7s} · 다리 폄 {ext:.2f} · "
-            f"몸 x {bpos[ks, 0]:.2f} · yaw {yaw[ks]:5.0f} · 든 높이 가장 큰 {gap[ks:k1 + 1].max() * 100:4.1f} cm · 뒤 {after}")
+            f"몸 x − at {bpos[ks, 0] - d['at']:.2f} · yaw {yaw[ks]:5.0f} · 든 높이 가장 큰 {gap[ks:k1 + 1].max() * 100:4.1f} cm · 뒤 {after}")
 
 
 def catch_one(p):
@@ -85,7 +86,7 @@ def catch_one(p):
         if t[j] - t[k] >= 0.2:
             P = tips[3][k:j + 1]
             gap = P[:, 2] - R - 4.6
-            dxr = P[:, 0] - R - RISER_X
+            dxr = P[:, 0] - R - (d["at"] + 0.24)
             ext = np.linalg.norm(d["hip3"][k:j + 1] - P, axis=1) / (2 * 0.213)
             lifts = gap > 0.03
             rl = tips[2][k:j + 1]
@@ -93,8 +94,8 @@ def catch_one(p):
             sl = slice(k, j + 1)
             out.append(f"{os.path.basename(p)} · {t[k]:6.1f}초부터 {t[j] - t[k]:6.1f}초 · {ended:5s} | RR 앞면까지 가운데 {np.median(dxr) * 100:4.1f} · 가장 가까운 {dxr.min() * 100:4.1f} cm · "
                        f"든 번 {int((lifts[1:] & ~lifts[:-1]).sum())} · 든 높이 가장 큰 {gap.max() * 100:4.1f} | 다리 폄 {np.median(ext):.2f} | "
-                       f"몸 yaw {np.median(d['yaw'][sl]):5.0f} · pitch {np.median(d['pitch'][sl]):4.0f} · roll {np.median(d['roll'][sl]):4.0f} · x {np.median(d['bpos'][sl, 0]):.2f} | "
-                       f"RL x {np.median(rl[:, 0]):.2f} (B10 = 2.00~2.24) · 뒷발 사이 {np.median(np.linalg.norm(P[:, :2] - rl[:, :2], axis=1)) * 100:3.0f} cm")
+                       f"몸 yaw {np.median(d['yaw'][sl]):5.0f} · pitch {np.median(d['pitch'][sl]):4.0f} · roll {np.median(d['roll'][sl]):4.0f} · x − at {np.median(d['bpos'][sl, 0]) - d['at']:.2f} | "
+                       f"RL x − at {np.median(rl[:, 0]) - d['at']:.2f} (B10 = 0.00~0.24) · 뒷발 사이 {np.median(np.linalg.norm(P[:, :2] - rl[:, :2], axis=1)) * 100:3.0f} cm")
         k = j + 1
     return out
 
