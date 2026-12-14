@@ -254,6 +254,9 @@ ap.add_argument("--legs", action="store_true",
 ap.add_argument("--contacts", action="store_true",
                 help="종아리 넷(발이 붙은 마디)에 접촉 보고를 켜고, --feet-log 의 줄마다 발이 받는 힘(세계 좌표 N)을 덧붙입니다. "
                      "끝에 네 발 수직 힘의 평균과 몸무게를 견줍니다 (README · docs 61)")
+ap.add_argument("--body-contacts", action="store_true", dest="body_contacts",
+                help="몸통 (base · 머리 포함 한 마디) · 힙 넷 · 허벅지 넷에 접촉 보고를 켜고, --feet-log 의 줄마다 몸통이 받는 힘 (세계 좌표 N 3개) 과 "
+                     "힙 · 허벅지마다 받는 힘의 크기 (N 8개) 를 덧붙입니다. 끝에 몸통 닿음 (|F| > 5 N) 시간을 찍고 runs.tsv 의 sb_body 에 적습니다 (README 99-101)")
 ap.add_argument("--feet-log", dest="feet_log", default="",
                 help="발 넷의 자취를 적을 파일 ('auto' 면 이 파일 옆 sim\\feet\\ 에 이름을 지어 적습니다)")
 ap.add_argument("--clock", choices=["physics", "stage"], default="physics",
@@ -626,6 +629,81 @@ def _contact_read():
     return tuple(out)
 
 
+_bviews = None            # 99-101: 몸통 · 힙 넷 · 허벅지 넷의 접촉 뷰 (차례: base FL_hip FR_hip RL_hip RR_hip FL_thigh FR_thigh RL_thigh RR_thigh)
+B_ON = 5.0                # 99-101: 닿음 = |F| > 5 N (contact_sum.py 의 닿음과 같은 금)
+_b_stat = {"on": 0.0, "run": 0.0, "long": 0.0, "max": 0.0, "first": None, "leg_on": 0.0, "n": 0}
+
+
+def _sim_view_get():
+    """물리 텐서 뷰를 얻습니다 (_contact_make 와 같은 길)."""
+    for how in ("get_physics_sim_view", "get_simulation_view"):
+        fn = getattr(SimulationManager, how, None)
+        if fn is None:
+            continue
+        try:
+            sv = fn()
+            if sv is not None:
+                return sv, "SimulationManager." + how + "()"
+        except Exception:
+            continue
+    try:
+        import omni.physics.tensors as _opt
+        sv = _opt.create_simulation_view("numpy")
+        sv.set_subspace_roots("/")
+        return sv, "omni.physics.tensors.create_simulation_view('numpy')"
+    except Exception as _e:
+        print(f" [몸통 닿음] ✖ 물리 뷰를 못 얻었습니다 ({type(_e).__name__}: {_e})")
+        return None, ""
+
+
+def _bcontact_make():
+    """99-101: 물리가 돈 뒤에 한 번 — 몸통 · 힙 · 허벅지마다 접촉 뷰."""
+    global _bviews
+    _bviews = []
+    if not _bcontact_paths:
+        return
+    sv, how = _sim_view_get()
+    if sv is None:
+        return
+    try:
+        vs = [sv.create_rigid_contact_view(p, [], 0) for p in _bcontact_paths]
+        f = [as_numbers(v.get_net_contact_forces(1.0 / 200.0)).reshape(-1) for v in vs]
+        _bviews = vs
+        print(f" [몸통 닿음] 뷰 {len(vs)}개를 만들었습니다 ({how}) · 첫 읽기 몸통 |F| = {float(np.linalg.norm(f[0][:3])):.1f} N")
+    except Exception as _e:
+        print(f" [몸통 닿음] ✖ 접촉 뷰를 못 만들었습니다 ({type(_e).__name__}: {_e})")
+        _bviews = []
+
+
+def _bcontact_read(t_now):
+    """99-101: 몸통 힘 3개 (세계 좌표 N) + 힙 넷 · 허벅지 넷의 |F| 8개. 못 읽으면 nan. 닿음 시간도 셈 (줄마다 0.01초)."""
+    if not _bviews:
+        return (float("nan"),) * 11
+    out = []
+    for k, v in enumerate(_bviews):
+        try:
+            x = as_numbers(v.get_net_contact_forces(1.0 / 200.0)).reshape(-1)[:3]
+            out += ([float(x[0]), float(x[1]), float(x[2])] if k == 0 else [float(np.linalg.norm(x))])
+        except Exception:
+            out += ([float("nan")] * 3 if k == 0 else [float("nan")])
+    st = _b_stat
+    st["n"] += 1
+    fb = float(np.linalg.norm(out[:3]))
+    if fb == fb and fb > B_ON:
+        st["on"] += 0.01
+        st["run"] += 0.01
+        st["long"] = max(st["long"], st["run"])
+        if st["first"] is None:
+            st["first"] = t_now
+    else:
+        st["run"] = 0.0
+    if fb == fb:
+        st["max"] = max(st["max"], fb)
+    if any(x == x and x > B_ON for x in out[3:]):
+        st["leg_on"] += 0.01
+    return tuple(out)
+
+
 def _feet_log_step():
     """물리 걸음 둘에 한 번(0.01초) 몸통과 종아리 넷을 적습니다. 읽기만 합니다."""
     global _feet_tick
@@ -643,6 +721,8 @@ def _feet_log_step():
            + tuple(float(v) for v in cv.reshape(-1)))
     if args.contacts:
         row = row + _contact_read()
+    if args.body_contacts:
+        row = row + _bcontact_read(row[0])
     feet_rows.append(row)
 
 
@@ -2534,6 +2614,36 @@ if args.contacts:
         print(f" [접촉] ✖ 접촉 보고를 못 켰습니다 ({type(_e).__name__}: {_e})")
         _contact_paths = []
 
+# ── 몸통 닿음 (--body-contacts · README 99-101) ─── 종아리와 같은 접촉 보고 API 를 몸통 · 힙 · 허벅지에 (물리는 안 바꾼다고 봄 — 켠 판과 끈 판의 자취가 같은지로 잼)
+_bcontact_paths = []
+if args.body_contacts and not args.feet_log:
+    print(" [몸통 닿음] ✖ --body-contacts 는 --feet-log 와 함께 써야 합니다 — 끕니다")
+    args.body_contacts = False
+if args.body_contacts:
+    try:
+        import omni.usd as _ousd3
+        from pxr import PhysxSchema as _PxS3, UsdPhysics as _UP3
+        _cst3 = _ousd3.get_context().get_stage()
+        _bnames = ["base"] + [f"{l}_hip" for l in ("FL", "FR", "RL", "RR")] + [f"{l}_thigh" for l in ("FL", "FR", "RL", "RR")]
+        _bwant = {k: None for k in _bnames}
+        for _prm in _cst3.Traverse():
+            _pp = str(_prm.GetPath())
+            if not _pp.startswith(made["prim_path"] + "/"):
+                continue
+            if _prm.GetName() in _bwant and _bwant[_prm.GetName()] is None and _prm.HasAPI(_UP3.RigidBodyAPI):
+                _cr = _PxS3.PhysxContactReportAPI.Apply(_prm)
+                _cr.CreateThresholdAttr().Set(0.0)
+                _bwant[_prm.GetName()] = _pp
+        _bcontact_paths = [_bwant[k] for k in _bnames]
+        if None in _bcontact_paths:
+            print(f" [몸통 닿음] ✖ 마디를 다 못 찾았습니다 (강체로 찾은 것: {_bwant}) — 몸통 힘을 안 적습니다")
+            _bcontact_paths = []
+        else:
+            print(f" [몸통 닿음] 접촉 보고를 켰습니다: {len(_bcontact_paths)}마디 · 몸통 {_bcontact_paths[0]}")
+    except Exception as _e:
+        print(f" [몸통 닿음] ✖ 접촉 보고를 못 켰습니다 ({type(_e).__name__}: {_e})")
+        _bcontact_paths = []
+
 omni.timeline.get_timeline_interface().play()
 simulation_app.update()
 
@@ -3061,6 +3171,8 @@ while simulation_app.is_running():
         _calf_find()              # 종아리 넷을 이름으로 찾아 둡니다 (한 번) — 그 뒤로 콜백이 적습니다
         if args.contacts and _cviews is None:
             _contact_make()
+        if args.body_contacts and _bviews is None:
+            _bcontact_make()
 
     # 구경 — 카메라가 개를 옆에서 따라갑니다 (0.05초마다 · --gui --cam follow 일 때만)
     if (args.gui and args.cam == "follow" and _set_cam is not None
@@ -4135,10 +4247,16 @@ else:
                                     for c in ("px", "py", "pz", "q0", "q1", "q2", "q3"))
                          + ("," + ",".join(f"{leg}_{c}" for leg in ("FL", "FR", "RL", "RR")
                                            for c in ("fx", "fy", "fz")) if args.contacts else "")
+                         + (",base_fx,base_fy,base_fz," + ",".join(f"{l}_hip_f" for l in ("FL", "FR", "RL", "RR")) + ","
+                            + ",".join(f"{l}_thigh_f" for l in ("FL", "FR", "RL", "RR")) if args.body_contacts else "")
                          + "\n")
                 for _r in feet_rows:
                     _f.write(",".join(f"{v:.5f}" for v in _r) + "\n")
             print(f" [발] 자취 {len(feet_rows)}줄을 적었습니다 → {_fp}")
+            if args.body_contacts:
+                _bs = _b_stat
+                print(f" [몸통 닿음] 몸통 |F| > {B_ON:g} N 인 시간 합 {_bs['on']:.2f}초 · 이어서 가장 길게 {_bs['long']:.2f}초 · 가장 큰 {_bs['max']:.0f} N"
+                      f" · 처음 {('%.1f초' % _bs['first']) if _bs['first'] is not None else '없음'} · 힙 · 허벅지 닿음 합 {_bs['leg_on']:.2f}초 ({_bs['n']}줄)")
             if args.contacts:
                 try:
                     _ms = as_numbers(robot.robot._physics_articulation_view.get_masses()).reshape(-1)
@@ -4245,6 +4363,8 @@ else:
                                         for (a, b, m_, l_, cl) in (sb_cr_done + ([(sb_cr_cur["t0"], now - began, sb_cr_cur["mx"], sb_cr_cur["pl"], sb_cr_cur["clr"])] if sb_cr_cur else []))))
                               if (_sbk and SBX is not None and args.sb_react) else "")),   # 96-4 · 시작-끝:시작에서 가장 멀어진 cm:움직인 길이 cm:사람과 가장 가까이 cm (그 자리 기다림만)
                 ("sb_roll", ((f"{sb_roll_max:.2f}/{args.sb_fall_roll:g}:{sb_roll_peak:.0f}" if args.sb_fall_roll > 0.0 else "") if _sbk else "")),   # 99-87 · 옆 기울기 넘어서 이어서 가장 길게 초 / 금 도 : 가장 큰 도 (끄면 빈칸)
+                ("sb_body", (f"{_b_stat['on']:.2f}/{_b_stat['long']:.2f}:{_b_stat['max']:.0f}@{(('%.1f' % _b_stat['first']) if _b_stat['first'] is not None else '-')}|{_b_stat['leg_on']:.2f}"
+                             if args.body_contacts else "")),   # 99-101 · 몸통 닿음 합 초 / 이어서 가장 길게 초 : 가장 큰 N @ 처음 초 | 힙 · 허벅지 닿음 합 초 (끄면 빈칸)
             ]
             _os.makedirs(_os.path.dirname(_lp), exist_ok=True)
             _new = not _os.path.exists(_lp)
