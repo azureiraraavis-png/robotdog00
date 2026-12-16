@@ -321,6 +321,261 @@ class GuideScratchAEdgeAllVelocityCommand(GuideScratchAEdgeVelocityCommand):
     EDGE_P = 1.0
 
 
+# ─────────────────────────────────────────────────────────────
+#  99-107: 어색한 자세에서 다시 가는 연습 — 99Eo 의 명령 (단 끝 멈춤 매번) + 세 장치 (사이안 님이 셋 다 고름 · 12/16).
+#  왜 (99-106): 가장 잦은 실패는 굳음 — 뒷다리 하나가 아래에 남아 끝까지 펴진 채 다시 끌어올리지 못함. 학습에서는 그 자세에서 다시 가는 연습이 드뭄.
+#   ① 다리 힘 빼기 (limp): 오르는 계단 위의 걷는 개가 초마다 LIMP_RATE 몫으로, 뒷다리 하나 (RL 또는 RR) 의 허벅지 · 종아리 강성을
+#      LIMP_K 배로 LIMP_DUR 초 — 발이 남고 몸이 나가 "뒤에 남아 펴진 다리" 가 저절로 생김 → 강성이 돌아오면 끌어올려야 함.
+#   ② 자세 넣기 (pose): 같은 개가 초마다 POSE_RATE 몫으로, 뒷다리 하나의 목표를 POSE_DUR 초 동안 허벅지는 그때 각도로 묶고
+#      종아리는 POSE_CALF (거의 폄 · 무릎 약 128°) 로 (정책의 행동 대신 · 그 다리만) — 펴진 다리를 억지로 만듦 → 풀리면 다시 감.
+#   ③ 걸친 자세 되감기 (rewind): 걷는 개가 단 끝 (앞 참 · 뒷발 단 · _edge_now) 에서 몸이 SNAP_V m/s 보다 느릴 때의 상태 (몸통 자세 · 빠르기 ·
+#      관절) 를 그 개 자신에게 적어 두고, 그 개의 판이 끝나 다시 놓일 때 REWIND_P 몫으로 그 상태에서 다시 시작 (같은 지형 칸일 때만 ·
+#      한 번 쓰면 지움). 되감은 판은 지형 단계를 안 바꿈 (mix_ever · 82-4 의 붙잡기와 같은 길 — 중간에서 시작해 길 따라 간 거리가 부풀므로).
+#  ① ② 는 한 개에 한 번에 하나만. 판이 끝나면 강성 · 목표를 되돌림. Metrics/base_velocity/limp_steps · pose_steps · rewind_n · snap_n.
+#  어느 장치든 처음 쓸 때 오류가 나면 그 장치만 끄고 "[연습 99] ✖ …" 줄을 찍음 (학습은 이어감 · 탐침의 셈이 0 이 되어 걸림).
+# ─────────────────────────────────────────────────────────────
+PRAC_LIMP_RATE, PRAC_LIMP_DUR, PRAC_LIMP_K = 0.2, (0.5, 1.5), 0.15
+PRAC_POSE_RATE, PRAC_POSE_DUR, PRAC_POSE_CALF = 0.1, (0.5, 1.0), -0.9
+PRAC_REWIND_P, PRAC_SNAP_V = 0.25, 0.15
+
+
+def _tt(x):
+    return x.torch if hasattr(x, "torch") else x
+
+
+class GuideScratchAEdgeAllPracticeVelocityCommand(GuideScratchAEdgeAllVelocityCommand):
+    """99-107: 99Eo 의 명령 + 어색한 자세 연습 셋 (다리 힘 빼기 · 자세 넣기 · 걸친 자세 되감기)."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n, d = self.num_envs, self.device
+        self.limp_left = torch.zeros(n, device=d)
+        self.limp_leg = torch.zeros(n, dtype=torch.long, device=d)          # 0 = RL · 1 = RR
+        self.pose_left = torch.zeros(n, device=d)
+        self.pose_leg = torch.zeros(n, dtype=torch.long, device=d)
+        self.pose_thigh = torch.zeros(n, device=d)
+        self.snap_ok = torch.zeros(n, dtype=torch.bool, device=d)
+        self.mix_ever = torch.zeros(n, dtype=torch.bool, device=d)         # 되감은 판 → 지형 단계 붙잡기 (terrain_levels_vel_hold_mix_switch)
+        for k in ("limp_steps", "pose_steps", "rewind_n", "snap_n"):
+            self.metrics[k] = torch.zeros(n, device=d)
+        self._prac_ready = False
+        self._prac_off = set()
+        self._prac_said = set()
+        print(f"[연습 99] {type(self).__name__} · 다리 힘 빼기 {PRAC_LIMP_RATE:.2f}/초 · {PRAC_LIMP_DUR[0]:g}~{PRAC_LIMP_DUR[1]:g}초 · 강성 ×{PRAC_LIMP_K:g} · "
+              f"자세 넣기 {PRAC_POSE_RATE:.2f}/초 · 종아리 {PRAC_POSE_CALF:+.2f} rad · {PRAC_POSE_DUR[0]:g}~{PRAC_POSE_DUR[1]:g}초 · "
+              f"되감기 {PRAC_REWIND_P:.2f} (단 끝 · {PRAC_SNAP_V:g} m/s 아래) (README 99-107)", flush=True)
+
+    # ── 준비 (물리가 돈 뒤 첫 걸음에 한 번) ──
+    def _prac_setup(self):
+        self._prac_ready = True
+        env = self._env
+        rb = env.scene["robot"]
+        self._rb = rb
+        ids, names = rb.find_joints(["RL_thigh_joint", "RL_calf_joint", "RR_thigh_joint", "RR_calf_joint"], preserve_order=True)
+        self._jid = [int(i) for i in ids]                                  # 관절 번호 (RL 허벅지 · RL 종아리 · RR 허벅지 · RR 종아리)
+        try:
+            act = rb.actuators["base_legs"] if "base_legs" in rb.actuators else list(rb.actuators.values())[0]
+            ji = act.joint_indices
+            if ji is None or (isinstance(ji, slice) and ji == slice(None)):
+                col = list(self._jid)
+            else:
+                lst = [int(x) for x in (ji.tolist() if hasattr(ji, "tolist") else list(ji))]
+                col = [lst.index(j) for j in self._jid]
+            self._act, self._acol = act, col
+            self._k0 = act.stiffness.clone()
+            if getattr(act, "is_implicit_model", False):
+                raise RuntimeError("암묵 액추에이터 — 강성을 여기서 못 바꿈")
+        except Exception as e:  # noqa: BLE001
+            self._prac_off.add("limp")
+            print(f"[연습 99] ✖ 다리 힘 빼기를 끔 ({type(e).__name__}: {e})", flush=True)
+        try:
+            am = env.action_manager
+            terms = getattr(am, "_terms", {})
+            term = terms.get("joint_pos") if isinstance(terms, dict) else None
+            if term is None:
+                term = list(terms.values())[0]
+            orig = term.apply_actions
+
+            def _apply(*a, **k):
+                out = orig(*a, **k)
+                self._pose_apply()
+                return out
+            term.apply_actions = _apply
+        except Exception as e:  # noqa: BLE001
+            self._prac_off.add("pose")
+            print(f"[연습 99] ✖ 자세 넣기를 끔 ({type(e).__name__}: {e})", flush=True)
+        print(f"[연습 99] 준비 · 뒷다리 관절 {list(names)} = {self._jid} · 강성 열 {getattr(self, '_acol', None)} · "
+              f"처음 강성 {float(self._k0[0, self._acol[1]]) if hasattr(self, '_k0') else float('nan'):g} · 꺼진 장치 {sorted(self._prac_off) or '없음'}", flush=True)
+
+    def _up_now(self):
+        """오르는 계단 위 (또는 오르기 바로 앞) — 몸 앞 0.15~0.55 m 의 바닥 (평균) 이 몸 뒤 0.15~0.30 m 의 바닥 (평균) 보다 8 cm 넘게 높음 (_down_now 의 거울)."""
+        env = self._env
+        h = _tt(env.scene.sensors["see_scanner"].data.ray_hits_w)
+        rb = env.scene["robot"]
+        p = _tt(rb.data.root_pos_w)
+        yw = _tt(rb.data.heading_w)
+        dx, dy = h[..., 0] - p[:, None, 0], h[..., 1] - p[:, None, 1]
+        lx = torch.cos(yw)[:, None] * dx + torch.sin(yw)[:, None] * dy
+        z = h[..., 2]
+        ok = torch.isfinite(z) & (z.abs() < 1e3)
+        fr = (ok & (lx >= 0.15) & (lx <= 0.55)).float()
+        rr = (ok & (lx >= -0.30) & (lx <= -0.15)).float()
+        z0 = torch.where(ok, z, torch.zeros_like(z))
+        fm = (z0 * fr).sum(1) / fr.sum(1).clamp(min=1.0)
+        rm = (z0 * rr).sum(1) / rr.sum(1).clamp(min=1.0)
+        return (fr.sum(1) >= 3) & (rr.sum(1) >= 2) & (fm - rm > 0.08)
+
+    def _say(self, key, msg):
+        if key not in self._prac_said:
+            self._prac_said.add(key)
+            print(msg, flush=True)
+
+    # ── ① 강성 되돌리기 / 낮추기 ──
+    def _limp_set(self, envs, legs, factor):
+        if envs.numel() == 0:
+            return
+        k = self._act.stiffness
+        for leg in (0, 1):
+            m = envs[legs == leg]
+            if m.numel() == 0:
+                continue
+            for c in self._acol[2 * leg: 2 * leg + 2]:
+                k[m, c] = self._k0[m, c] * factor
+
+    # ── ② 자세 넣기 — 행동 적용 뒤 (decimation 마다) 그 다리의 목표만 덮어씀 ──
+    def _pose_apply(self):
+        if "pose" in self._prac_off:
+            return
+        try:
+            on = self.pose_left > 0.0
+            if not bool(on.any()):
+                return
+            for leg in (0, 1):
+                ids = (on & (self.pose_leg == leg)).nonzero(as_tuple=False).flatten()
+                if ids.numel() == 0:
+                    continue
+                tgt = torch.stack([self.pose_thigh[ids], torch.full_like(self.pose_thigh[ids], PRAC_POSE_CALF)], dim=1).float().contiguous()
+                self._rb.set_joint_position_target_index(target=tgt, joint_ids=[self._jid[2 * leg], self._jid[2 * leg + 1]],
+                                                         env_ids=ids.to(torch.int32))
+            self._say("pose_ok", f"[연습 99] 자세 넣기 첫 적용 · 개 {int(on.sum())} (README 99-107)")
+        except Exception as e:  # noqa: BLE001
+            self._prac_off.add("pose")
+            self.pose_left.zero_()
+            print(f"[연습 99] ✖ 자세 넣기를 끔 ({type(e).__name__}: {e})", flush=True)
+
+    def _update_command(self):
+        super()._update_command()
+        if not self._prac_ready:
+            self._prac_setup()
+        dt = float(self._env.step_dt)
+        walk = ~self.is_standing_env
+        up = self._up_now()
+        free = (self.limp_left <= 0.0) & (self.pose_left <= 0.0)
+        # ① 다리 힘 빼기
+        if "limp" not in self._prac_off:
+            try:
+                was = self.limp_left > 0.0
+                self.limp_left = torch.clamp(self.limp_left - dt, min=0.0)
+                end = was & (self.limp_left <= 0.0)
+                if bool(end.any()):
+                    e = end.nonzero(as_tuple=False).flatten()
+                    self._limp_set(e, self.limp_leg[e], 1.0)
+                st = walk & up & free & (torch.rand(self.num_envs, device=self.device) < PRAC_LIMP_RATE * dt)
+                if bool(st.any()):
+                    e = st.nonzero(as_tuple=False).flatten()
+                    self.limp_leg[e] = torch.randint(0, 2, (e.numel(),), device=self.device)
+                    self.limp_left[e] = torch.empty(e.numel(), device=self.device).uniform_(*PRAC_LIMP_DUR)
+                    self._limp_set(e, self.limp_leg[e], PRAC_LIMP_K)
+                    free = free & ~st
+                    self._say("limp_ok", f"[연습 99] 다리 힘 빼기 첫 시작 · 개 {int(st.sum())} · 그때 강성 {float(self._act.stiffness[e[0], self._acol[2 * int(self.limp_leg[e[0]]) + 1]]):g} (README 99-107)")
+                self.metrics["limp_steps"] += (self.limp_left > 0.0).float()
+            except Exception as ex:  # noqa: BLE001
+                self._prac_off.add("limp")
+                print(f"[연습 99] ✖ 다리 힘 빼기를 끔 ({type(ex).__name__}: {ex})", flush=True)
+        # ② 자세 넣기 (시작 · 남은 시간 — 덮어쓰기는 _pose_apply)
+        if "pose" not in self._prac_off:
+            try:
+                self.pose_left = torch.clamp(self.pose_left - dt, min=0.0)
+                st = walk & up & free & (torch.rand(self.num_envs, device=self.device) < PRAC_POSE_RATE * dt)
+                if bool(st.any()):
+                    e = st.nonzero(as_tuple=False).flatten()
+                    lg = torch.randint(0, 2, (e.numel(),), device=self.device)
+                    q = _tt(self._rb.data.joint_pos)
+                    th = torch.where(lg == 0, q[e, self._jid[0]], q[e, self._jid[2]])
+                    self.pose_leg[e], self.pose_thigh[e] = lg, th
+                    self.pose_left[e] = torch.empty(e.numel(), device=self.device).uniform_(*PRAC_POSE_DUR)
+                self.metrics["pose_steps"] += (self.pose_left > 0.0).float()
+            except Exception as ex:  # noqa: BLE001
+                self._prac_off.add("pose")
+                self.pose_left.zero_()
+                print(f"[연습 99] ✖ 자세 넣기를 끔 ({type(ex).__name__}: {ex})", flush=True)
+        # ③ 걸친 자세 적어 두기
+        if "rewind" not in self._prac_off:
+            try:
+                rb = self._rb
+                v = torch.norm(_tt(rb.data.root_lin_vel_b)[:, :2], dim=1)
+                sn = walk & self._edge_now() & (v < PRAC_SNAP_V)
+                if bool(sn.any()):
+                    e = sn.nonzero(as_tuple=False).flatten()
+                    if not hasattr(self, "_snap_pose"):
+                        n = self.num_envs
+                        self._snap_pose = torch.zeros(n, 7, device=self.device)
+                        self._snap_vel = torch.zeros(n, 6, device=self.device)
+                        self._snap_q = torch.zeros(n, rb.num_joints, device=self.device)
+                        self._snap_dq = torch.zeros(n, rb.num_joints, device=self.device)
+                        self._snap_o = torch.zeros(n, 3, device=self.device)
+                    self._snap_pose[e] = _tt(rb.data.root_link_pose_w)[e].float()
+                    self._snap_vel[e] = _tt(rb.data.root_com_vel_w)[e].float()
+                    self._snap_q[e] = _tt(rb.data.joint_pos)[e].float()
+                    self._snap_dq[e] = _tt(rb.data.joint_vel)[e].float()
+                    self._snap_o[e] = self._env.scene.env_origins[e].float()
+                    self.snap_ok[e] = True
+                    self._say("snap_ok", f"[연습 99] 걸친 자세 첫 적어 둠 · 개 {int(sn.sum())} (README 99-107)")
+                self.metrics["snap_n"] += sn.float()
+            except Exception as ex:  # noqa: BLE001
+                self._prac_off.add("rewind")
+                print(f"[연습 99] ✖ 되감기를 끔 ({type(ex).__name__}: {ex})", flush=True)
+
+    def reset(self, env_ids=None):
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        elif isinstance(env_ids, slice):
+            ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+        else:
+            ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long).flatten()
+        if self._prac_ready and "limp" not in self._prac_off and ids.numel():
+            try:
+                lm = ids[self.limp_left[ids] > 0.0]
+                self._limp_set(lm, self.limp_leg[lm], 1.0)
+            except Exception as ex:  # noqa: BLE001
+                self._prac_off.add("limp")
+                print(f"[연습 99] ✖ 다리 힘 빼기를 끔 ({type(ex).__name__}: {ex})", flush=True)
+        if ids.numel():
+            self.limp_left[ids] = 0.0
+            self.pose_left[ids] = 0.0
+        extras = super().reset(env_ids)
+        if self._prac_ready and "rewind" not in self._prac_off and ids.numel() and hasattr(self, "_snap_pose"):
+            try:
+                same = (self._snap_o[ids] - self._env.scene.env_origins[ids].float()).abs().amax(dim=1) < 1e-3
+                pick = self.snap_ok[ids] & same & (torch.rand(ids.numel(), device=self.device) < PRAC_REWIND_P)
+                r = ids[pick]
+                if r.numel():
+                    rb, ri = self._rb, r.to(torch.int32)
+                    rb.write_root_pose_to_sim_index(root_pose=self._snap_pose[r].contiguous(), env_ids=ri)
+                    rb.write_root_velocity_to_sim_index(root_velocity=self._snap_vel[r].contiguous(), env_ids=ri)
+                    rb.write_joint_position_to_sim_index(position=self._snap_q[r].contiguous(), env_ids=ri)
+                    rb.write_joint_velocity_to_sim_index(velocity=self._snap_dq[r].contiguous(), env_ids=ri)
+                    self.snap_ok[r] = False
+                    self.mix_ever[r] = True
+                    self.metrics["rewind_n"][r] += 1.0
+                    self._say("rewind_ok", f"[연습 99] 되감기 첫 적용 · 개 {int(r.numel())} · 몸 높이 {float(self._snap_pose[r[0], 2]):.2f} m (README 99-107)")
+                self.snap_ok[ids[~same]] = False
+            except Exception as ex:  # noqa: BLE001
+                self._prac_off.add("rewind")
+                print(f"[연습 99] ✖ 되감기를 끔 ({type(ex).__name__}: {ex})", flush=True)
+        return extras
+
+
 class GuideScratchAEdgeDownVelocityCommand(GuideScratchAEdgeVelocityCommand):
     """99-58: 99W 의 명령 + 내려가다 멈춤 — 내려가는 계단 위의 걷는 개가 초마다 0.25 몫으로 1~3초 섰다가 같은 명령으로 다시 감 (명령 주기마다 계단 멈춤 한 번)."""
     DOWN_RATE = 0.25
