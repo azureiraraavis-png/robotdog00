@@ -384,6 +384,7 @@ GUIDE_AIR_VAR = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.gui
 GUIDE_STILL_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stand_still_body_speed"   # 99-55
 GUIDE_STOP_V = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:stop_transient_speed"     # 99-61
 GUIDE_REAR_KNEE = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:rear_knee_straight"   # 99-98
+GUIDE_REAR_STANCE = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:rear_stance_long"   # 99-111
 GUIDE_PAUSE_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuidePauseVelocityCommand"   # 98-1
 GUIDE_SCRATCH_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchVelocityCommand"  # 99-1 · 99B
 GUIDE_SCRATCH_A_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideScratchAVelocityCommand"  # 99-4 · 99A
@@ -864,6 +865,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         REAR_KNEE_W = 0.0
         if REAR_KNEE_W and not SCRATCH99:
             raise ValueError("REAR_KNEE_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-98)")
+        #   REAR_STANCE_W     뒷발 오래 디딤 벌 (README 99-111) — 걷는 개의 뒷발 둘이 1초 넘게 디딘 만큼 (초 · 1초에서 자름 · 멈추라는 동안은 안 셈) 의 무게 · 0.0 = 끔(기본).
+        #     왜: 99Eok5c 넓은 시험의 멈춘 두 판 — 2층 층 계단참 들머리에서 RR 이 단에 남은 채 섬 · 7a′ 뒤 짝 1.14 (99-110). 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림.
+        #     SCRATCH99 와 함께만. 첫머리에 "[뒷발 오래 디딤 벌] …" 줄 둘.
+        REAR_STANCE_W = 0.0
+        if REAR_STANCE_W and not SCRATCH99:
+            raise ValueError("REAR_STANCE_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-111)")
         if STOP_V_W and not SCRATCH99:
             raise ValueError("STOP_V_W 는 SCRATCH99 = True 와 함께만 씁니다 (README 99-61)")
         if DOWN99 and not EDGE99:
@@ -1014,6 +1021,13 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
                 _scratch_goal["rear_knee_straight"] = REAR_KNEE_W
                 print(f"[뒷무릎 펴짐 벌] rear_knee_straight 무게 {REAR_KNEE_W:g} · 문턱 -1.05 rad · "
                       + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-98)", flush=True)
+            if REAR_STANCE_W:                   # 99-111: 뒷발 오래 디딤 벌 — 다른 새 벌과 같이 SCRATCH99_RAMP 번째에 올림
+                self.rewards.rear_stance_long = _RT99(func=GUIDE_REAR_STANCE, weight=(_tiny if SCRATCH99_RAMP else REAR_STANCE_W),
+                                                      params={"command_name": "base_velocity", "threshold": 1.0, "cap": 1.0, "cmd_threshold": 0.1,
+                                                              "sensor_cfg": _SE99("contact_forces", body_names=["RL_foot", "RR_foot"])})
+                _scratch_goal["rear_stance_long"] = REAR_STANCE_W
+                print(f"[뒷발 오래 디딤 벌] rear_stance_long 무게 {REAR_STANCE_W:g} · 문턱 1초 · 자름 1초 · "
+                      + (f"{SCRATCH99_RAMP}번째에 올림" if SCRATCH99_RAMP else "처음부터") + " (README 99-111)", flush=True)
             print(f"[처음부터 99] 상 · 발 걸림 {STUMBLE_W:g} · 끄덕임 {_scratch_goal['ang_vel_xy_l2']:g} · 행동 급변 {_scratch_goal['action_rate_l2']:g} · 발 미끄럼 -0.25"
                   + (f" · {SCRATCH99_RAMP}번째에 올림 (그 전: 발 걸림 · 발 미끄럼 ≈0 · 끄덕임 {self.rewards.ang_vel_xy_l2.weight:g} · 행동 급변 {self.rewards.action_rate_l2.weight:g})" if SCRATCH99_RAMP else " · 처음부터"), flush=True)
 

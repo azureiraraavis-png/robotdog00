@@ -799,6 +799,44 @@ def rear_knee_straight(env, threshold: float = -1.05, asset_cfg: SceneEntityCfg 
 
 
 # ─────────────────────────────────────────────────────────────
+#  99-111: 뒷발 오래 디딤 벌 — 가라는 명령인데 뒷발이 오래 안 떨어지면.
+#  왜 (99-110): 99Eok5c 넓은 시험의 멈춘 두 판이 2층 층 계단참 들머리에서 앞은 참 · RR 은 단에 남은 채 섬 ·
+#      7a′ 뒤 짝 1.14 (RR 이 덜 걸음).
+#  셈: 걷는 개 (|명령 (앞 · 옆)| + |회전 명령| ≥ cmd_threshold) 의 뒷발 둘마다
+#      디딘 시간 = min(접촉 센서의 지금 디딘 시간, 가라는 명령이 이어진 시간) — 멈추라는 동안 디딘 시간은 세지 않음 —
+#      을 threshold 초 넘은 만큼 (cap 초에서 자름) 의 합. 서 있는 개는 0.
+#  접촉 센서의 track_air_time 이 켜져 있어야 함 (feet_air_time 상이 이미 씀).
+# ─────────────────────────────────────────────────────────────
+_RSTANCE_SAID = [False]
+
+
+def rear_stance_long(env, command_name: str, sensor_cfg: SceneEntityCfg, threshold: float = 1.0,
+                     cap: float = 1.0, cmd_threshold: float = 0.1) -> torch.Tensor:
+    """걷는 개의 뒷발 (sensor_cfg.body_ids) 이 threshold 초 넘게 디딘 만큼 (cap 에서 자름 · 멈추라는 동안은 안 셈) 의 합 (99-111)."""
+    cmd = env.command_manager.get_command(command_name)
+    moving = (torch.norm(cmd[:, :2], dim=1) + torch.abs(cmd[:, 2])) >= cmd_threshold
+    mt = getattr(env, "_rstance_move_t", None)
+    if mt is None or mt.shape[0] != moving.shape[0]:
+        mt = torch.zeros(moving.shape[0], device=moving.device)
+    mt = torch.where(moving, mt + env.step_dt, torch.zeros_like(mt))
+    env._rstance_move_t = mt
+    sensor = env.scene.sensors[sensor_cfg.name]
+    ct = sensor.data.current_contact_time
+    if ct is None:
+        raise ValueError("[뒷발 오래 디딤 벌] ✖ 접촉 센서에 current_contact_time 이 없습니다 — track_air_time=True 가 필요 (README 99-111)")
+    ct = ct.torch if hasattr(ct, "torch") else ct
+    ct = ct[:, sensor_cfg.body_ids]
+    st = torch.minimum(ct, mt.unsqueeze(1))
+    ex = torch.clamp(st - threshold, min=0.0, max=cap)
+    if not _RSTANCE_SAID[0]:
+        _RSTANCE_SAID[0] = True
+        names = getattr(sensor_cfg, "body_names", None)
+        print(f"[뒷발 오래 디딤 벌] rear_stance_long · 발 {ct.shape[1]}개 ({names}) · 문턱 {threshold:g}초 · 자름 {cap:g}초 · "
+              f"걷는 개 (명령 {cmd_threshold:g} 넘음) {int(moving.sum())} / {moving.numel()} (README 99-111)", flush=True)
+    return moving.float() * ex.sum(dim=1)
+
+
+# ─────────────────────────────────────────────────────────────
 #  99-31: 걸음 고르기 벌 — 네 발의 "지난번 공중에 있던 시간" · "지난번 디뎌 있던 시간" 이 서로 다른 만큼 (분산 · 0.5초에서 자름).
 #  Isaac Lab 의 Spot 레시피 (air_time_variance_penalty) 와 같은 셈 + **걷는 개만** (명령이 threshold 넘는 개 · 서 있는 개는 발 디딤 벌이 맡음).
 #  왜 (99-28 · 99-30): 99U 의 세 씨앗 모두 7a (걸음 수의 쏠림) 에서 걸림 — 어느 다리만 잔걸음을 더 함 (a 앞 좌우 · c 뒤 좌우 · 셋 다 뒤 > 앞).
