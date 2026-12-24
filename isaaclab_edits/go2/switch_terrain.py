@@ -106,7 +106,8 @@ def switch_offsets(cfg):
 #        → C 쪽 단 (+x 오름) → 가운데 참 2 (C · 맨 위)
 #      층 계단참에서 개가 겪는 꼴 (단 끝 → 참 → 180° 돌아 다음 단 들머리) 은 rig 와 같음. 다른 점: rig 는 왼쪽으로 돌고
 #      여기는 오른쪽으로 돎 (C 가 B 바깥에 있음) — 학습의 좌우 대칭 (99-13) 이 거울 경험을 더하므로 둘 다 배움.
-#      start = "bottom": A 바닥참 가운데 (오르기) · "top": 가운데 참 2 가운데 (내려가기).
+#      start = "bottom": **가운데 참 1 의 A 쪽 가운데** (오르기 · 99-115: 길이 길어 20초 판 안에 층 계단참을 지나게 A 단은 건너뜀)
+#              · "top": 가운데 참 2 가운데 (내려가기).
 #
 #  ② lobby_stairs_terrain — "1층 들머리" (rig --sb-entry 와 같은 치수 · README 79)
 #      1층 바닥 (+y 쪽) → 돌단 entry_steps 오름 (−y 로 · 디딤 entry_run) → 작은 참 (x entry_x × y entry_y)
@@ -161,7 +162,7 @@ def switch2_stairs_terrain(difficulty: float, cfg):
     if cfg.start == "top":
         origin = np.array([0.5 * (g["xm"] + g["x1"]), 0.5 * (g["yC0"] + g["yC1"]), top])
     else:
-        origin = np.array([0.5 * (g["x0"] + g["xa"]), 0.5 * (g["yA0"] + g["yA1"]), 0.0])
+        origin = np.array([0.5 * (g["xm"] + g["x1"]), 0.5 * (g["yA0"] + g["yA1"]), N * r])
     return m, origin
 
 
@@ -214,3 +215,60 @@ def lobby_stairs_terrain(difficulty: float, cfg):
     else:
         origin = np.array([0.5 * (g["ex0"] + g["ex1"]), 0.5 * (g["ey1"] + g["ey2"]), 0.0])
     return m, origin
+
+
+# ─────────────────────────────────────────────────────────────
+#  99-115: 새 두 조각의 길 (놓인 자리에서 본 꺾는 점들 · 명령 클래스의 길잡이 · 커리큘럼이 씀 · guide_mix_command.py)
+#  돌려줌: dict(pts = [(u, v), ...] 놓인 자리 기준 · promote = 승급에 필요한 길 따라 간 거리 m · key = 그 거리의 뜻)
+#  승급 거리는 "겨냥한 꺾는 곳을 지나 다음 줄에 들어섬" 으로 잡음 (옛 꺾인 계단 5.0 m = 가운데 참을 건너 건너편 단 들머리와 같은 뜻).
+# ─────────────────────────────────────────────────────────────
+def _poly_len(pts, upto):
+    return float(sum(np.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(upto)))
+
+
+def switch2_path(cfg):
+    g = switch2_layout(cfg)
+    xf = 0.5 * (g["x0"] + g["xa"])                      # 층 계단참 가운데 x
+    xl = 0.5 * (g["xm"] + g["x1"])                      # 가운데 참 가운데 x
+    yA, yB, yC = (0.5 * (g["yA0"] + g["yA1"]), 0.5 * (g["yB0"] + g["yB1"]), 0.5 * (g["yC0"] + g["yC1"]))
+    if cfg.start == "top":
+        w = [(xl, yC), (xf, yC), (xf, yB), (xl, yB)]         # 가운데 참 2 → C 단 내려감 → 층 계단참 → B 단 내려감 → 가운데 참 1
+        o = (xl, yC)
+        key_seg = 2                                        # 층 계단참을 건너 B 단 들머리
+    else:
+        w = [(xl, yA), (xl, yB), (xf, yB), (xf, yC), (xl, yC)]   # 가운데 참 1 (A 쪽) → B 쪽 → B 단 오름 → 층 계단참 → C 단 오름 → 가운데 참 2
+        o = (xl, yA)
+        key_seg = 3                                        # 층 계단참을 건너 C 단 들머리
+    pts = [(x - o[0], y - o[1]) for (x, y) in w]
+    return dict(pts=pts, promote=_poly_len(pts, key_seg), key="층 계단참을 건너 다음 단 들머리")
+
+
+def lobby_path(cfg):
+    g = lobby_layout(cfg)
+    ex = 0.5 * (g["ex0"] + g["ex1"])                     # 돌단 · 작은 참 가운데 x
+    yA = 0.5 * (g["yA0"] + g["yA1"])                     # A 단 가운데 줄
+    yF = 0.5 * (g["ey1"] + g["ey2"])                     # 1층 바닥 가운데 y
+    xl = 0.5 * (g["xm"] + g["x1"])                      # 가운데 참 가운데 x
+    yL = 0.5 * (g["yA0"] + g["yB1"])                     # 가운데 참 가운데 y
+    if cfg.start == "top":
+        w = [(xl, yL), (xl, yA), (ex, yA), (ex, yF)]          # 가운데 참 → A 단 내려감 → 작은 참에서 90° → 돌단 내려감 → 1층 바닥
+        o = (xl, yL)
+        key_seg = 2                                        # 작은 참에서 돌아 돌단 들머리
+    else:
+        w = [(ex, yF), (ex, yA), (xl, yA)]                    # 1층 바닥 → 돌단 오름 → 작은 참에서 90° → A 단 오름 → 가운데 참
+        o = (ex, yF)
+        key_seg = 1                                        # 작은 참에서 돌아 A 단 들머리
+    pts = [(x - o[0], y - o[1]) for (x, y) in w]
+    return dict(pts=pts, promote=_poly_len(pts, key_seg) + 0.5, key="작은 참에서 돌아 다음 단 들머리 (+0.5 m)")
+
+
+def path_of(cfg):
+    """새 조각 cfg → 길 (아니면 None)."""
+    fn = getattr(cfg, "function", "")
+    nm = fn if isinstance(fn, str) else getattr(fn, "__name__", "")       # 글자 ("모듈:함수") 이든 이미 불러온 함수이든
+    cls = type(cfg).__name__
+    if nm.endswith("switch2_stairs_terrain") or cls == "Switch2StairsTerrainCfg":
+        return switch2_path(cfg)
+    if nm.endswith("lobby_stairs_terrain") or cls == "LobbyStairsTerrainCfg":
+        return lobby_path(cfg)
+    return None

@@ -67,7 +67,7 @@ class GuideMixVelocityCommand(_UniformVelocityCommand):
     def _update_command(self):
         """83-1: 꺾인 계단 조각 위의 개는 길잡이처럼 — 방향 (heading) 은 길의 방향 · 옆 명령은 줄에서 벗어난 만큼 되돌림.
         나머지 개는 그대로. 그다음 원래의 _update_command (heading → 돌기 · 서 있으라는 개는 0)."""
-        g = _switch_guide(self._env)
+        g = _switch_guide(self._env, advance=True)
         if g is not None:
             ids, heading, e_left, _s = g
             self.heading_target[ids] = heading
@@ -274,13 +274,12 @@ class GuideScratchVelocityCommand(GuidePauseVelocityCommand):
         self._edge_update()
         s = self.pause_on | self.edge_hold
         self.vel_command_b[s] = self.saved_cmd[s]
-        g = _switch_guide(self._env)
+        g = _switch_guide(self._env, advance=True)
         vy_sw = None
         if g is not None:
             ids, heading, e_left, _s = g
-            st = _switch_state(self._env)
             on_flight = (heading.abs() < 0.1) | ((heading.abs() - 3.141592653589793).abs() < 0.1)
-            tgt = -torch.sign(st["dy"]) * SHIFT_M * (self.shift_on[ids] & on_flight).float()   # 바깥쪽 = 길의 오른쪽 (오를 때) · 99-1
+            tgt = _switch_side(self._env) * SHIFT_M * (self.shift_on[ids] & on_flight).float()   # 바깥쪽 = 길의 오른쪽 (오를 때) · 99-1 · 99-115: 새 조각은 0
             self._shift_now.zero_()
             self._shift_now[ids] = self.shift_on[ids] & on_flight
             self.heading_target[ids] = heading
@@ -975,7 +974,7 @@ def switch_path(p, o, dy, u_mid):
     return heading, e_left, s
 
 
-def _switch_guide(env):
+def _switch_guide_old(env):
     st = _switch_state(env)
     if st is None:
         return None
@@ -984,6 +983,146 @@ def _switch_guide(env):
     o = env.scene.env_origins[ids, :2]
     heading, e_left, s = switch_path(p, o, st["dy"], st["u_mid"])
     return ids, heading, e_left, s
+
+
+# ─────────────────────────────────────────────────────────────
+#  99-115: 새 두 조각 (switch2 · lobby · switch_terrain.py) 의 길잡이 — 꺾는 점들을 차례로 따라감.
+#  개마다 지금 줄 (seg) 을 기억 (판이 새로 시작하면 0) · 줄 끝 SWITCH_PRE 앞에서 다음 줄로 (명령 갱신 때만 넘김 · 커리큘럼은 읽기만).
+#  방향 = 지금 줄의 방향 · 옆 명령 = 옛 꺾인 계단과 같은 셈 (−2 × 왼쪽으로 벗어난 양 · ±0.2) · 승급 = 길 따라 간 거리 > 조각마다의 promote.
+# ─────────────────────────────────────────────────────────────
+_PATH_SAID = [False]
+
+
+def _path_state(env):
+    term = env.command_manager.get_term("base_velocity")
+    st = getattr(term, "_path_state", None)
+    if st is not None:
+        return st if st["ids"].numel() > 0 else None
+    import numpy as _np
+    terrain = env.scene.terrain
+    tg = getattr(terrain.cfg, "terrain_generator", None)
+    st = {"ids": torch.zeros(0, dtype=torch.long, device=env.device)}
+    if tg is not None and getattr(terrain, "terrain_types", None) is not None:
+        from .switch_terrain import path_of, _poly_len
+        names = list(tg.sub_terrains.keys())
+        paths = {k: path_of(c) for k, c in tg.sub_terrains.items()}
+        if any(v is not None for v in paths.values()):
+            pr = _np.array([c.proportion for c in tg.sub_terrains.values()], dtype=float)
+            pr /= pr.sum()
+            col_kind = [names[int(_np.min(_np.where(i / tg.num_cols + 0.001 < _np.cumsum(pr))[0]))] for i in range(tg.num_cols)]
+            P = max(len(v["pts"]) for v in paths.values() if v is not None)
+            W = torch.zeros(tg.num_cols, P, 2, device=env.device)
+            nseg = torch.zeros(tg.num_cols, dtype=torch.long, device=env.device)
+            prom = torch.zeros(tg.num_cols, device=env.device)
+            for i, k in enumerate(col_kind):
+                v = paths[k]
+                if v is None:
+                    continue
+                pts = list(v["pts"]) + [v["pts"][-1]] * (P - len(v["pts"]))
+                W[i] = torch.tensor(pts, dtype=torch.float32, device=env.device)
+                nseg[i] = len(v["pts"]) - 1
+                prom[i] = float(v["promote"])
+            types = terrain.terrain_types.to(env.device).long()
+            on = nseg[types] > 0
+            ids = on.nonzero(as_tuple=False).flatten()
+            seglen = torch.linalg.norm(W[:, 1:] - W[:, :-1], dim=2)                       # (cols, P−1)
+            cum = torch.cat([torch.zeros(tg.num_cols, 1, device=env.device), torch.cumsum(seglen, dim=1)], dim=1)
+            st = {"ids": ids, "W": W[types][ids], "nseg": nseg[types][ids], "prom": prom[types][ids], "cum": cum[types][ids],
+                  "seg": torch.zeros(ids.numel(), dtype=torch.long, device=env.device)}
+            if not _PATH_SAID[0]:
+                _PATH_SAID[0] = True
+                print("[길 따라 99-115] " + " · ".join(f"{k} {col_kind.count(k)}열 (꺾는 점 {len(paths[k]['pts'])} · 길 {_poly_len(paths[k]['pts'], len(paths[k]['pts']) - 1):.2f} m · 승급 {paths[k]['promote']:.2f} m = {paths[k]['key']})"
+                                                for k in names if paths[k] is not None)
+                      + f" · 그 위의 개 {int(ids.numel())} / {env.num_envs} · 줄 끝 {SWITCH_PRE:.2f} m 앞에서 다음 줄로", flush=True)
+    term._path_state = st
+    return st if st["ids"].numel() > 0 else None
+
+
+def _path_guide(env, advance=False):
+    st = _path_state(env)
+    if st is None:
+        return None
+    ids = st["ids"]
+    n = ids.numel()
+    ar = torch.arange(n, device=env.device)
+    if advance:
+        st["seg"][env.episode_length_buf[ids] == 0] = 0                                    # 판이 새로 시작한 개는 첫 줄부터
+    p = env.scene["robot"].data.root_pos_w.torch[ids, :2] - env.scene.env_origins[ids, :2]
+    for _ in range(2 if advance else 1):
+        k = st["seg"]
+        A, B = st["W"][ar, k], st["W"][ar, k + 1]
+        d = B - A
+        L = torch.linalg.norm(d, dim=1).clamp(min=1e-6)
+        t = d / L[:, None]
+        rel = p - A
+        along = (rel * t).sum(dim=1)
+        if not advance:
+            break
+        nxt = (along > L - SWITCH_PRE) & (k < st["nseg"] - 1)
+        if not nxt.any():
+            break
+        st["seg"] = torch.where(nxt, k + 1, k)
+    heading = torch.atan2(t[:, 1], t[:, 0])
+    e_left = t[:, 0] * rel[:, 1] - t[:, 1] * rel[:, 0]
+    s = st["cum"][ar, k] + torch.clamp(along, min=0.0)
+    return ids, heading, e_left, s, st["prom"]
+
+
+def _switch_guide(env, advance=False):
+    """옛 꺾인 계단 (switch_up · down) 과 새 두 조각 (99-115) 의 길잡이를 이어 붙임 — (ids · heading · e_left · s)."""
+    a = _switch_guide_old(env)
+    b = _path_guide(env, advance=advance)
+    if b is None:
+        return a
+    if a is None:
+        return b[:4]
+    return tuple(torch.cat([x, y]) for x, y in zip(a, b[:4]))
+
+
+def _switch_promote(env):
+    """_switch_guide 의 ids 와 같은 차례로 개마다 승급 거리 (옛 꺾인 계단은 SWITCH_PROMOTE_S)."""
+    a = _switch_guide_old(env)
+    b = _path_guide(env)
+    parts = []
+    if a is not None:
+        parts.append(torch.full((a[0].numel(),), SWITCH_PROMOTE_S, device=env.device))
+    if b is not None:
+        parts.append(b[4])
+    return torch.cat(parts) if parts else None
+
+
+def _switch_side(env):
+    """_switch_guide 의 ids 와 같은 차례로 바깥쪽 옆 비키기의 부호 (옛: −sign(dy) · 새 조각: 0 = 안 비킴)."""
+    parts = []
+    st = _switch_state(env)
+    if st is not None:
+        parts.append(-torch.sign(st["dy"]))
+    ps = _path_state(env)
+    if ps is not None:
+        parts.append(torch.zeros(ps["ids"].numel(), device=env.device))
+    return torch.cat(parts) if parts else None
+
+
+def path_progress(env, env_ids):
+    """눈금자 (보기만 · 99-115): 이번에 끝난 판 가운데 새 두 조각 위의 개가 길 따라 간 거리의 평균 m (terrain_levels 가 원점을 옮기기 전에 셈해 둔 것)."""
+    term = env.command_manager.get_term("base_velocity")
+    v = getattr(term, "_path_stat", None)
+    return torch.tensor(float(v[0]) if v else 0.0, device=env.device)
+
+
+def path_pass(env, env_ids):
+    """눈금자 (보기만 · 99-115): 이번에 끝난 판 가운데 새 두 조각 위의 개 중 승급 거리 (겨냥한 꺾는 곳 지남) 를 넘은 몫."""
+    term = env.command_manager.get_term("base_velocity")
+    v = getattr(term, "_path_stat", None)
+    return torch.tensor(float(v[1]) if v else 0.0, device=env.device)
+
+
+def path_level(env, env_ids):
+    """눈금자 (보기만 · 99-115): 새 두 조각 위의 개 모두의 지형 단계 평균."""
+    st = _path_state(env)
+    if st is None:
+        return torch.zeros((), device=env.device)
+    return torch.mean(env.scene.terrain.terrain_levels[st["ids"]].float())
 
 
 def switch_progress(env, env_ids):
@@ -1016,10 +1155,23 @@ def terrain_levels_vel_hold_mix_switch(env, env_ids, asset_cfg: SceneEntityCfg =
         ids, _h, _e, s = g
         full = torch.full((env.num_envs,), float("nan"), device=env.device)
         full[ids] = s
+        fprom = torch.full((env.num_envs,), SWITCH_PROMOTE_S, device=env.device)
+        fprom[ids] = _switch_promote(env)                                               # 99-115: 조각마다의 승급 거리
         se = full[eids]
         sw = ~torch.isnan(se)
         se0 = torch.nan_to_num(se, nan=0.0)
-        move_up = torch.where(sw, se0 > SWITCH_PROMOTE_S, move_up)
+        move_up = torch.where(sw, se0 > fprom[eids], move_up)
+        pg = _path_guide(env)                                                           # 99-115: 눈금자용 — 원점을 옮기기 전에 셈해 둠
+        if pg is not None:
+            fp = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+            fp[pg[0]] = True
+            fs = torch.zeros(env.num_envs, device=env.device)
+            fs[pg[0]] = pg[3]
+            fpr = torch.zeros(env.num_envs, device=env.device)
+            fpr[pg[0]] = pg[4]
+            sel = fp[eids]
+            if sel.any():
+                env.command_manager.get_term("base_velocity")._path_stat = (float(fs[eids][sel].mean()), float((fs[eids][sel] > fpr[eids][sel]).float().mean()))
         move_down = torch.where(sw, se0 < torch.clamp(cmdn * env.max_episode_length_s * 0.5, max=SWITCH_DEMOTE_CAP), move_down)
     move_down = move_down & ~move_up
     term = env.command_manager.get_term("base_velocity")

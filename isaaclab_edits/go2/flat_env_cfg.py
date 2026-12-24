@@ -180,6 +180,23 @@ class SwitchStairsTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     pillar_d: float = 0.24
     pillar_h: float = 1.70
 
+
+@configclass
+class Switch2StairsTerrainCfg(SwitchStairsTerrainCfg):
+    """99-115: 층 계단참에서 다음 층으로 (switch_terrain.py switch2_stairs_terrain · 줄 셋 · 99-114)."""
+    function: str = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.switch_terrain:switch2_stairs_terrain"
+
+
+@configclass
+class LobbyStairsTerrainCfg(SwitchStairsTerrainCfg):
+    """99-115: 1층 들머리 (switch_terrain.py lobby_stairs_terrain · rig --sb-entry 와 같은 치수 · 99-114)."""
+    function: str = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.switch_terrain:lobby_stairs_terrain"
+    entry_steps: int = 4
+    entry_run: float = 0.28
+    entry_x: float = 1.20
+    entry_y: float = 1.60
+    entry_floor: float = 1.50
+
 # ※ 2026-10-01 (README 41-17): 아래 이름표가 **거꾸로** 입니다.
 #   mesh_terrains.py 의 origin 을 보면 —
 #     pyramid_stairs          origin z = +(계단수+1)×높이  → 꼭대기 출발, **내려옴**
@@ -398,6 +415,9 @@ GUIDE_MIX_HOLD = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.gu
 GUIDE_SIDE_MIX_CLASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:GuideSideMixVelocityCommand"   # 85-2
 GUIDE_SWITCH_LEVELS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:terrain_levels_vel_hold_mix_switch"   # 83-1
 GUIDE_SWITCH_PROG = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:switch_progress"                       # 83-1
+GUIDE_PATH_PROG = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:path_progress"                           # 99-115
+GUIDE_PATH_PASS = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:path_pass"                               # 99-115
+GUIDE_PATH_LEVEL = "isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command:path_level"                             # 99-115
 SWITCH_PATCH_COUNT = 20 * 2**15   # 83-3: 꺾인 계단 (벽 · 칸막이) 은 접촉 패치가 많아 기본 10 × 2^15 (327680) 이 넘침 ("Patch buffer overflow" · 83 의 학습 내내)
 
 
@@ -845,6 +865,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         #     ① 다리 힘 빼기 (뒷다리 하나 강성 ×0.15 · 0.5~1.5초) ② 자세 넣기 (뒷다리 하나 목표를 편 자세로 0.5~1.0초) ③ 걸친 자세 되감기 (단 끝에서 느린 상태로 다시 시작 · 0.25).
         #     EDGE_ALL99 와 함께만. 첫머리에 "[연습 99] …" 줄.
         PRACTICE99 = False
+        #   NEWTERRAIN99      새 학습 지형 두 조각 (README 99-115) — 꺾인 계단 몫 (0.22 + 0.22) 의 절반을 switch2 (층 계단참에서 다음 층으로 · 오르기 · 내려가기) 와
+        #                     lobby (1층 들머리 · 오르기 · 내려가기) 에 나눔 · 길잡이 · 승급은 guide_mix_command.py 의 _path_guide. False = 끔(기본).
+        #     왜: 지금까지 굳은 자리는 대부분 학습 지형에 없는 두 꼴 (99-113). 99A (SCRATCH99_B = False) 와 함께만. 첫머리에 "[새 지형 99-115] …" · "[길 따라 99-115] …" 줄.
+        NEWTERRAIN99 = False
+        if NEWTERRAIN99 and not (SCRATCH99 and not SCRATCH99_B):
+            raise ValueError("NEWTERRAIN99 는 SCRATCH99 = True · SCRATCH99_B = False (99A) 와 함께만 씁니다 (README 99-115)")
         if PRACTICE99 and not EDGE_ALL99:
             raise ValueError("PRACTICE99 는 EDGE_ALL99 = True 와 함께만 씁니다 (README 99-107)")
         #   STILL_V_W         서 있기 몸통 벌 (README 99-55) — 명령이 거의 0 인 개의 몸통 수평 빠르기 (m/s) 의 무게 · 0.0 = 끔(기본).
@@ -960,6 +986,12 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
             _pp = 0.5 if SCRATCH99_B else 0.0
             _sub["switch_up"] = SwitchStairsTerrainCfg(proportion=0.22, start="bottom", pillar_p=_pp, step_height_range=SCRATCH99_H)
             _sub["switch_down"] = SwitchStairsTerrainCfg(proportion=0.22, start="top", pillar_p=_pp, step_height_range=SCRATCH99_H)
+            if NEWTERRAIN99:                    # 99-115: 꺾인 계단 몫의 절반을 새 두 조각에
+                _sub["switch_up"].proportion = _sub["switch_down"].proportion = 0.11
+                _sub["switch2_up"] = Switch2StairsTerrainCfg(proportion=0.06, start="bottom", step_height_range=SCRATCH99_H)
+                _sub["switch2_down"] = Switch2StairsTerrainCfg(proportion=0.06, start="top", step_height_range=SCRATCH99_H)
+                _sub["lobby_up"] = LobbyStairsTerrainCfg(proportion=0.05, start="bottom", step_height_range=SCRATCH99_H)
+                _sub["lobby_down"] = LobbyStairsTerrainCfg(proportion=0.05, start="top", step_height_range=SCRATCH99_H)
             _tg.sub_terrains = _sub
             _tg.num_cols = 60
             _pr = _np.array([_c.proportion for _c in _sub.values()], dtype=float)
@@ -968,6 +1000,9 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
             self.scene.terrain.terrain_generator = _tg
             print("[처음부터 99] 지형 열 60 · " + " · ".join(f"{_n} {_ix.count(_k)}열" for _k, _n in enumerate(_sub.keys()))
                   + f" · 계단 높이 {SCRATCH99_H[0]:g}~{SCRATCH99_H[1]:g} · 기둥 {_pp:g} · 판 {'99B' if SCRATCH99_B else '99A'}", flush=True)
+            if NEWTERRAIN99:
+                print("[새 지형 99-115] " + " · ".join(f"{_n} {_ix.count(_k)}열" for _k, _n in enumerate(_sub.keys()) if _n.startswith(("switch", "lobby")))
+                      + " · switch2 = 층 계단참에서 다음 층으로 · lobby = 1층 들머리 (README 99-114 · 99-115)", flush=True)
             if EDGE99 and SCRATCH99_B:
                 raise ValueError("EDGE99 는 99A (SCRATCH99_B = False) 와 함께만 씁니다 (README 99-47)")
             self.commands.base_velocity.class_type = _RS99(GUIDE_SCRATCH_CLASS if SCRATCH99_B else ((GUIDE_SCRATCH_AED_CLASS if DOWN99 else ((GUIDE_SCRATCH_AEAP_CLASS if PRACTICE99 else GUIDE_SCRATCH_AEA_CLASS) if EDGE_ALL99 else GUIDE_SCRATCH_AE_CLASS)) if EDGE99 else GUIDE_SCRATCH_A_CLASS))
@@ -1133,6 +1168,10 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
             self.curriculum.terrain_levels.func = GUIDE_MIX_HOLD
         if SWITCH_STAIRS or SCRATCH99:           # 83-1: 눈금자 switch_prog 를 더한 묶음으로 갈아끼움 (terrain_levels 는 길 따라 · 섞인 개 그대로)
             self.curriculum = GuideSwitchCurriculumCfg()
+            if SCRATCH99 and NEWTERRAIN99:      # 99-115: 새 두 조각의 눈금자 셋 (보기만 · 값은 terrain_levels 가 원점을 옮기기 전에 셈해 둠)
+                self.curriculum.path_prog = CurrTerm(func=GUIDE_PATH_PROG)
+                self.curriculum.path_pass = CurrTerm(func=GUIDE_PATH_PASS)
+                self.curriculum.path_level = CurrTerm(func=GUIDE_PATH_LEVEL)
             if SCRATCH99 and SCRATCH99_RAMP:     # 99-8: 새 벌 넷을 SCRATCH99_RAMP 번째에 목표 무게로
                 for _tn, _tw in _scratch_goal.items():
                     setattr(self.curriculum, f"ramp_{_tn}", CurrTerm(func=GUIDE_RAMP, params={"term_name": _tn, "weight": float(_tw), "at_iter": int(SCRATCH99_RAMP)}))
