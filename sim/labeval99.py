@@ -34,6 +34,10 @@ parser.add_argument("--agent", type=str, default="rsl_rl_cfg_entry_point")
 parser.add_argument("--seed", type=int, default=1)
 parser.add_argument("--rounds", type=float, default=2.0, help="판 길이의 몇 배만큼 돌리나 (기본 2 = 개마다 판 두 번 안팎)")
 parser.add_argument("--climb", type=float, default=0.8, help="'올랐다' 로 칠 높이 m (기본 0.8 = 20 cm 단 4칸)")
+# 99-121: rig 와 다른 점을 하나씩 학습 세상에 넣어 봄
+parser.add_argument("--rigcmd", action="store_true", help="명령을 rig 처럼: 앞으로 0.31 m/s 고정 · 옆 · 돌기 0 · 서기 · 멈춤 · 단 끝 멈춤 없음 (꺾인 계단의 길잡이 방향은 그대로)")
+parser.add_argument("--nonoise", action="store_true", help="관측 잡음을 끔 (rig 는 잡음 없이 줌)")
+parser.add_argument("--implicit", action="store_true", help="관절을 rig 처럼 엔진 PD 로 (강성 25 · 감쇠 0.5 · 힘제한 23.5 · 학습은 DC 모터 흉내)")
 cli_args.add_rsl_rl_args(parser)
 add_launcher_args(parser)
 args_cli, remaining_args = setup_preset_cli(parser)
@@ -54,6 +58,33 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         env_cfg.seed = args_cli.seed
         env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
         resume_path = retrieve_file_path(args_cli.checkpoint)
+        var = []
+        if args_cli.rigcmd:
+            c = env_cfg.commands.base_velocity
+            c.ranges.lin_vel_x, c.ranges.lin_vel_y, c.ranges.ang_vel_z = (0.31, 0.31), (0.0, 0.0), (0.0, 0.0)
+            c.rel_standing_envs = 0.0
+            if hasattr(c, "rel_heading_envs"):
+                c.rel_heading_envs = 0.0
+            import importlib
+            gmc = importlib.import_module("isaaclab_tasks.manager_based.locomotion.velocity.config.go2.guide_mix_command")
+            gmc.PAUSE_P = 0.0
+            for nm in dir(gmc):
+                cl = getattr(gmc, nm)
+                if isinstance(cl, type):
+                    for at in ("EDGE_P", "P_BACK", "P_SLOW", "SHIFT_P", "DOWN_RATE"):
+                        if at in cl.__dict__:
+                            setattr(cl, at, 0.0)
+            var.append("rig 명령 (0.31 m/s · 멈춤 없음)")
+        if args_cli.nonoise:
+            env_cfg.observations.policy.enable_corruption = False
+            var.append("관측 잡음 끔")
+        if args_cli.implicit:
+            from isaaclab.actuators import ImplicitActuatorCfg
+            old = env_cfg.scene.robot.actuators["base_legs"]
+            env_cfg.scene.robot.actuators["base_legs"] = ImplicitActuatorCfg(
+                joint_names_expr=list(old.joint_names_expr), stiffness=25.0, damping=0.5, effort_limit_sim=23.5, velocity_limit_sim=30.0)
+            var.append(f"엔진 PD (옛 {type(old).__name__} → ImplicitActuatorCfg 25 · 0.5 · 23.5)")
+        print("[실험실 재기 99-119] 변형: " + (" · ".join(var) if var else "없음 (학습 그대로)"), flush=True)
         env = gym.make(args_cli.task, cfg=env_cfg)
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
