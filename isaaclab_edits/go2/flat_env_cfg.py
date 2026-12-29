@@ -869,6 +869,9 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
         #                     lobby (1층 들머리 · 오르기 · 내려가기) 에 나눔 · 길잡이 · 승급은 guide_mix_command.py 의 _path_guide. False = 끔(기본).
         #     왜: 지금까지 굳은 자리는 대부분 학습 지형에 없는 두 꼴 (99-113). 99A (SCRATCH99_B = False) 와 함께만. 첫머리에 "[새 지형 99-115] …" · "[길 따라 99-115] …" 줄.
         NEWTERRAIN99 = False
+        #   EVAL99            학습 세상 안에서 재기 (README 99-119 · 학습에는 안 씀) — "stairs20" = 지형을 오르는 피라미드 셋 + 꺾인 계단 오르기 · 단 0.20 m 고정.
+        #                     sim\train99.ps1 -EvalOnly 가 그 정책의 학습 스위치와 함께 켬 · "" = 끔(기본). 첫머리에 "[실험실 재기 99-119] 지형 …" 줄.
+        EVAL99 = ""
         if NEWTERRAIN99 and not (SCRATCH99 and not SCRATCH99_B):
             raise ValueError("NEWTERRAIN99 는 SCRATCH99 = True · SCRATCH99_B = False (99A) 와 함께만 씁니다 (README 99-115)")
         if PRACTICE99 and not EDGE_ALL99:
@@ -992,6 +995,13 @@ class UnitreeGo2GuideRoughEnvCfg(UnitreeGo2RoughEnvCfg):
                 _sub["switch2_down"] = Switch2StairsTerrainCfg(proportion=0.06, start="top", step_height_range=SCRATCH99_H)
                 _sub["lobby_up"] = LobbyStairsTerrainCfg(proportion=0.05, start="bottom", step_height_range=SCRATCH99_H)
                 _sub["lobby_down"] = LobbyStairsTerrainCfg(proportion=0.05, start="top", step_height_range=SCRATCH99_H)
+            if EVAL99 == "stairs20":            # 99-119: 학습 세상 안에서 재기 — 오르는 조각만 · 단 높이 0.20 m 고정
+                _sub = {_k: copy.deepcopy(_sub[_k]) for _k in ("pyramid_stairs_inv_w24", "pyramid_stairs_inv_w27", "pyramid_stairs_inv_w29", "switch_up")}
+                for _c in _sub.values():
+                    _c.step_height_range, _c.proportion = (0.20, 0.20), 0.25
+                print("[실험실 재기 99-119] 지형: " + " · ".join(_sub.keys()) + " · 단 높이 0.20 m 고정 · 학습 안 함 (README 99-119)", flush=True)
+            elif EVAL99:
+                raise ValueError(f"EVAL99 는 \"\" 또는 \"stairs20\" 만 됩니다 (지금 {EVAL99!r} · README 99-119)")
             _tg.sub_terrains = _sub
             _tg.num_cols = 60
             _pr = _np.array([_c.proportion for _c in _sub.values()], dtype=float)
