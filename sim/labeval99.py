@@ -69,14 +69,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             if args_cli.rigcmd:
                 c.ranges.ang_vel_z = (0.0, 0.0)          # 99-121 판: 길잡이의 돌기까지 0 으로 잘림 (99-122 의 흠 · 그대로 둠)
             else:
-                # 99-123: 돌기 범위는 학습 그대로 (길잡이 heading → 돌기 명령이 이 범위로 잘리므로) · 뽑힌 돌기는 0 으로
-                cls = c.class_type
-                orig = cls._resample_command
-
-                def _resample_zero_ang(self, env_ids, _orig=orig):
-                    _orig(self, env_ids)
-                    self.vel_command_b[env_ids, 2] = 0.0
-                cls._resample_command = _resample_zero_ang
+                pass                                     # 99-123: 돌기 범위는 학습 그대로 · 뽑힌 돌기를 0 으로 하는 것은 환경을 만든 뒤 (아래)
             c.rel_standing_envs = 0.0
             if hasattr(c, "rel_heading_envs"):
                 c.rel_heading_envs = 0.0
@@ -90,7 +83,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                         if at in cl.__dict__:
                             setattr(cl, at, 0.0)
             var.append("rig 명령 (0.31 m/s · 멈춤 없음)" if args_cli.rigcmd else
-                       f"rig 명령2 (0.31 m/s · 멈춤 없음 · 뽑힌 돌기 0 · 길잡이 돌기는 범위 {ang0} 안에서 살림 · {c.class_type.__name__})")
+                       f"rig 명령2 (0.31 m/s · 멈춤 없음 · 뽑힌 돌기 0 · 길잡이 돌기는 범위 {ang0} 안에서 살림)")
         if args_cli.nonoise:
             env_cfg.observations.policy.enable_corruption = False
             var.append("관측 잡음 끔")
@@ -102,6 +95,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             var.append(f"엔진 PD (옛 {type(old).__name__} → ImplicitActuatorCfg 25 · 0.5 · 23.5)")
         print("[실험실 재기 99-119] 변형: " + (" · ".join(var) if var else "없음 (학습 그대로)"), flush=True)
         env = gym.make(args_cli.task, cfg=env_cfg)
+        if args_cli.rigcmd2:
+            # 99-123 (고침): cfg 의 class_type 은 Isaac Lab 3.0 에서 글자 (ResolvableString) 라 클래스를 못 고침 → 만들어진 명령 항목 하나에만 덧씌움
+            import types
+            term = env.unwrapped.command_manager.get_term("base_velocity")
+            orig = term._resample_command
+
+            def _resample_zero_ang(self, env_ids, _orig=orig):
+                _orig(env_ids)
+                self.vel_command_b[env_ids, 2] = 0.0
+            term._resample_command = types.MethodType(_resample_zero_ang, term)
+            term.vel_command_b[:, 2] = 0.0                # 만들 때 이미 뽑힌 돌기도 지움 (길잡이 개는 다음 걸음에 heading 으로 다시 셈)
+            print(f"[실험실 재기 99-119] rig 명령2 · 명령 항목 {type(term).__name__} 의 뽑기에 덧씌움 · 돌기 범위 {tuple(term.cfg.ranges.ang_vel_z)}", flush=True)
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
         runner.load(resume_path)
