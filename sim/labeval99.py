@@ -37,6 +37,7 @@ parser.add_argument("--climb", type=float, default=0.8, help="'올랐다' 로 �
 # 99-121: rig 와 다른 점을 하나씩 학습 세상에 넣어 봄
 parser.add_argument("--rigcmd", action="store_true", help="명령을 rig 처럼: 앞으로 0.31 m/s 고정 · 옆 · 돌기 0 · 서기 · 멈춤 · 단 끝 멈춤 없음 (※ 99-122: 돌기 범위 0 때문에 꺾인 계단의 길잡이 돌기도 0 으로 잘림 — 고친 것은 --rigcmd2)")
 parser.add_argument("--rigcmd2", action="store_true", help="99-123: --rigcmd 와 같되 돌기 범위를 학습 그대로 둠 (꺾인 계단의 길잡이 방향이 돌기 명령으로 살아남음) · 길잡이 없는 개의 돌기는 0")
+parser.add_argument("--showbody", action="store_true", help="99-125: 학습 세상의 로봇 몸 · 관절 값을 찍고 끝냄 (재기 안 함)")
 parser.add_argument("--nonoise", action="store_true", help="관측 잡음을 끔 (rig 는 잡음 없이 줌)")
 parser.add_argument("--implicit", action="store_true", help="관절을 rig 처럼 엔진 PD 로 (강성 25 · 감쇠 0.5 · 힘제한 23.5 · 학습은 DC 모터 흉내)")
 cli_args.add_rsl_rl_args(parser)
@@ -95,6 +96,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             var.append(f"엔진 PD (옛 {type(old).__name__} → ImplicitActuatorCfg 25 · 0.5 · 23.5)")
         print("[실험실 재기 99-119] 변형: " + (" · ".join(var) if var else "없음 (학습 그대로)"), flush=True)
         env = gym.make(args_cli.task, cfg=env_cfg)
+        if args_cli.showbody:
+            _show_body(env.unwrapped, env_cfg)
+            print("[실험실 재기 99-119] 끝", flush=True)
+            env.close()
+            return
         if args_cli.rigcmd2:
             # 99-123 (고침): cfg 의 class_type 은 Isaac Lab 3.0 에서 글자 (ResolvableString) 라 클래스를 못 고침 → 만들어진 명령 항목 하나에만 덧씌움
             import types
@@ -157,6 +163,78 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         print(line("모두", recs), flush=True)
         print("[실험실 재기 99-119] 끝", flush=True)
         env.close()
+
+
+def _show_body(u, env_cfg):
+    """99-125: 학습 세상의 로봇 몸 · 관절 값 (rig 의 --show-body 와 견줄 것) — 읽기만."""
+    import numpy as np
+    r = u.scene["robot"]
+    d = r.data
+    P = "[실험실 재기 99-119] 몸"
+
+    def arr(x):
+        x = _tt(x)
+        try:
+            return np.asarray(x.detach().cpu().numpy(), dtype=float)
+        except Exception:
+            try:
+                return np.asarray(x, dtype=float)
+            except Exception:
+                return None
+
+    def fmt(a):
+        if a is None:
+            return "?"
+        a = np.asarray(a, dtype=float).reshape(-1)
+        if a.size and float(a.max() - a.min()) < 1e-9:
+            return f"{float(a[0]):g} (모두 같음 · {a.size}개)"
+        return " ".join(f"{v:g}" for v in a)
+
+    sp = env_cfg.scene.robot.spawn
+    print(f"{P} · 자산: {getattr(sp, 'usd_path', '?')}", flush=True)
+    print(f"{P} · 관절 차례: {list(getattr(d, 'joint_names', None) or getattr(r, 'joint_names', []))}", flush=True)
+    for k, a in env_cfg.scene.robot.actuators.items():
+        keep = {kk: getattr(a, kk, None) for kk in ("joint_names_expr", "stiffness", "damping", "effort_limit", "effort_limit_sim",
+                                                    "velocity_limit", "velocity_limit_sim", "saturation_effort", "armature", "friction")}
+        print(f"{P} · 설정 구동기 {k} ({type(a).__name__}): {keep}", flush=True)
+    print(f"{P} · 설정 기본 자세: {dict(env_cfg.scene.robot.init_state.joint_pos)} · 놓는 높이 {env_cfg.scene.robot.init_state.pos}", flush=True)
+    try:
+        print(f"{P} · action_scale: {env_cfg.actions.joint_pos.scale} · 주기 dt {env_cfg.sim.dt} · decimation {env_cfg.decimation}", flush=True)
+    except Exception as e:
+        print(f"{P} · action_scale ✖ {type(e).__name__}", flush=True)
+    for nm, what in (("default_joint_pos", "기본 자세 (관측 · 행동의 기준)"), ("default_joint_stiffness", "엔진 강성 (DC 모터면 0 이 맞음)"),
+                     ("default_joint_damping", "엔진 감쇠"), ("default_joint_armature", "전기자 (armature)"),
+                     ("default_joint_friction_coeff", "마찰"), ("joint_effort_limits", "엔진 힘제한"), ("joint_vel_limits", "엔진 속도 상한"),
+                     ("default_joint_effort_limits", "엔진 힘제한 (기본)"), ("default_joint_vel_limits", "엔진 속도 상한 (기본)")):
+        v = getattr(d, nm, None)
+        if v is None:
+            continue
+        a = arr(v)
+        print(f"{P} · {what} ({nm}): {fmt(a[0] if a is not None and a.ndim > 1 else a)}", flush=True)
+    for k, act in getattr(r, "actuators", {}).items():
+        for nm in ("stiffness", "damping", "effort_limit", "velocity_limit", "saturation_effort", "armature"):
+            v = getattr(act, nm, None)
+            if v is None:
+                continue
+            a = arr(v)
+            print(f"{P} · 구동기 {k} ({type(act).__name__}) {nm}: {fmt(a[0] if a is not None and a.ndim > 1 else a)}", flush=True)
+    names = list(getattr(d, "body_names", None) or getattr(r, "body_names", []))
+    m = None
+    for nm in ("default_mass", "body_mass"):
+        v = getattr(d, nm, None)
+        if v is not None:
+            m = arr(v)
+            break
+    if m is None:
+        try:
+            m = arr(r.root_physx_view.get_masses())
+        except Exception:
+            m = None
+    if m is not None:
+        m0 = m[0] if m.ndim > 1 else m
+        print(f"{P} · 마디 무게 합 {float(m0.sum()):.3f} kg: " + " · ".join(f"{n}={v:.3f}" for n, v in zip(names or [str(i) for i in range(m0.size)], m0)), flush=True)
+    else:
+        print(f"{P} · 마디 무게: 못 읽음", flush=True)
 
 
 def _step(env, policy, obs, robot, origins, z0, zmax, dmax, recs, kind_of_env, v4):

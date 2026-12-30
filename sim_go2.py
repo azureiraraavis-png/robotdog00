@@ -278,6 +278,8 @@ ap.add_argument("--feet", action="store_true",
                      " ※ go2 에는 발 마디가 없습니다 (calf 에 붙은 충돌 도형) — 안 됩니다")
 ap.add_argument("--nosleep", action="store_true",
                 help="PhysX 가 로봇을 재우지 못하게 합니다 (굳음이 물리 탓인지 가리는 용도)")
+ap.add_argument("--show-body", action="store_true", dest="show_body",
+                help="99-125: 깨운 직후 로봇 몸 · 관절 값 (자산 · 설정 파일의 구동기 · 되읽은 강성 · 감쇠 · 힘제한 · 속도 상한 · 전기자 · 기본 자세 · 마디 무게) 을 찍고 바로 끝냅니다 (물리는 안 바꿈)")
 ap.add_argument("--probe", action="store_true",
                 help="문턱 앞에서 +x 로 광선을 쏴 **실제로 막히는 자리**를 찍습니다")
 ap.add_argument("--trace", type=float, default=0.5,
@@ -753,6 +755,8 @@ def on_physics_step(step_size: float, context: object) -> None:
                 probe_forward()
             if args.gains:
                 gains_said.append(put_gains(robot.robot, args.gains))
+            if args.show_body:
+                show_body(robot)
         else:
             robot.forward(step_size, base_command)
             drove += 1
@@ -950,6 +954,102 @@ def no_sleep(art):
     print("      물어본 것: 관절체 이름 2 · physx 뷰 4곳 · USD 속성")
     print("      %s 에 있는 sleep 관련: %s" % (type(art).__name__, names or "없음"))
     return False
+
+
+def show_body(ctl):
+    """99-125: 정책 틀이 깨운 뒤 실제로 들어간 몸 · 관절 값을 찍고 끝냅니다 (읽기만)."""
+    import os as _os
+    import numpy as _np
+    art = ctl.robot
+    out = ["===== 붙여 주실 것 (rig 몸 읽기 · README 99-125)"]
+
+    def arr(x):
+        for how in (lambda v: v.numpy(), lambda v: v.detach().cpu().numpy(), lambda v: _np.asarray(v)):
+            try:
+                return _np.asarray(how(x), dtype=float).reshape(-1)
+            except Exception:
+                continue
+        return None
+
+    def fmt(a):
+        if a is None:
+            return "?"
+        a = _np.asarray(a, dtype=float).reshape(-1)
+        if a.size and float(a.max() - a.min()) < 1e-9:
+            return f"{float(a[0]):g} (모두 같음 · {a.size}개)"
+        return " ".join(f"{v:g}" for v in a)
+
+    out.append(f"  [몸 읽기 99-125] 자산: {getattr(args, 'usd', None) or '기본 (go2.py · /Isaac/Samples/Mujoco_Menagerie/unitree_go2/go2/go2.usda)'}")
+    out.append(f"  [몸 읽기 99-125] 정책: {args.policy} · 설정 파일: go2.py 기본 (physx_env.yaml · --policy 만 주면 설정은 예제 것)")
+    names = None
+    for at in ("dof_names", "joint_names", "_dof_names"):
+        names = getattr(art, at, None)
+        if names:
+            break
+    out.append(f"  [몸 읽기 99-125] 관절 차례: {list(names) if names else '?'}")
+    pe = getattr(ctl, "policy_env_params", None) or {}
+    try:
+        acts = pe.get("scene", {}).get("robot", {}).get("actuators", {})
+        for k, a in (acts or {}).items():
+            keep = {kk: a.get(kk) for kk in ("class_type", "joint_names_expr", "stiffness", "damping", "effort_limit", "effort_limit_sim",
+                                              "velocity_limit", "velocity_limit_sim", "saturation_effort", "armature", "friction") if kk in a}
+            out.append(f"  [몸 읽기 99-125] 설정 파일 구동기 {k}: {keep}")
+        ini = pe.get("scene", {}).get("robot", {}).get("init_state", {})
+        out.append(f"  [몸 읽기 99-125] 설정 파일 기본 자세: {ini.get('joint_pos')} · 놓는 높이 {ini.get('pos')}")
+        sp = pe.get("scene", {}).get("robot", {}).get("spawn", {}) or {}
+        out.append(f"  [몸 읽기 99-125] 설정 파일 자산: {sp.get('usd_path')}")
+        out.append(f"  [몸 읽기 99-125] 설정 파일 action_scale: {getattr(ctl, '_action_scale', None)} · 주기 dt {pe.get('sim', {}).get('dt')} · decimation {pe.get('decimation')}")
+    except Exception as e:
+        out.append(f"  [몸 읽기 99-125] 설정 파일 읽기 ✖ {type(e).__name__}: {e}")
+    try:
+        out.append(f"  [몸 읽기 99-125] 정책 틀의 기본 자세 (관측 · 행동의 기준): {fmt(arr(ctl.default_pos))}")
+    except Exception as e:
+        out.append(f"  [몸 읽기 99-125] 기본 자세 ✖ {type(e).__name__}")
+    fn = getattr(art, "get_dof_gains", None)
+    if callable(fn):
+        try:
+            got = fn()
+            pair = got if isinstance(got, (tuple, list)) else [got]
+            for label, one in zip(("강성", "감쇠"), pair):
+                out.append(f"  [몸 읽기 99-125] 되읽은 {label}: {fmt(arr(one))}")
+        except Exception as e:
+            out.append(f"  [몸 읽기 99-125] 강성 · 감쇠 되읽기 ✖ {type(e).__name__}: {e}")
+    for nm, what in (("get_dof_max_efforts", "힘제한"), ("get_dof_max_velocities", "속도 상한"),
+                     ("get_dof_armatures", "전기자 (armature)"), ("get_dof_friction_properties", "마찰"),
+                     ("get_dof_drive_types", "구동 방식")):
+        fn = getattr(art, nm, None)
+        if not callable(fn):
+            out.append(f"  [몸 읽기 99-125] {what}: ({nm} 없음)")
+            continue
+        try:
+            got = fn()
+            if isinstance(got, (tuple, list)) and got and not isinstance(got[0], (int, float, str)):
+                out.append(f"  [몸 읽기 99-125] 되읽은 {what}: " + " | ".join(fmt(arr(g)) for g in got))
+            else:
+                a = arr(got)
+                out.append(f"  [몸 읽기 99-125] 되읽은 {what}: {fmt(a) if a is not None else got}")
+        except Exception as e:
+            out.append(f"  [몸 읽기 99-125] {what} 되읽기 ✖ {type(e).__name__}: {e}")
+    ln = getattr(art, "_link_names", None) or getattr(art, "link_names", None)
+    for nm in ("get_link_masses", "get_masses", "get_body_masses"):
+        fn = getattr(art, nm, None)
+        if not callable(fn):
+            continue
+        try:
+            m = arr(fn())
+            if m is not None:
+                parts = [f"{n}={v:.3f}" for n, v in zip(ln or [str(i) for i in range(m.size)], m)]
+                out.append(f"  [몸 읽기 99-125] 마디 무게 ({nm}) 합 {float(m.sum()):.3f} kg: " + " · ".join(parts))
+                break
+        except Exception as e:
+            out.append(f"  [몸 읽기 99-125] 마디 무게 ({nm}) ✖ {type(e).__name__}: {e}")
+    else:
+        cands = sorted(n for n in dir(art) if n.startswith("get_") and ("mass" in n or "link" in n or "inert" in n))
+        out.append(f"  [몸 읽기 99-125] 마디 무게: 읽는 함수를 못 찾음 · 있는 것: {cands}")
+    out.append("  [몸 읽기 99-125] 끝")
+    print("\n".join(out), flush=True)
+    sys.stdout.flush()
+    _os._exit(0)
 
 
 def put_gains(art, spec):
