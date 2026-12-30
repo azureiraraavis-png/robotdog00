@@ -35,7 +35,8 @@ parser.add_argument("--seed", type=int, default=1)
 parser.add_argument("--rounds", type=float, default=2.0, help="판 길이의 몇 배만큼 돌리나 (기본 2 = 개마다 판 두 번 안팎)")
 parser.add_argument("--climb", type=float, default=0.8, help="'올랐다' 로 칠 높이 m (기본 0.8 = 20 cm 단 4칸)")
 # 99-121: rig 와 다른 점을 하나씩 학습 세상에 넣어 봄
-parser.add_argument("--rigcmd", action="store_true", help="명령을 rig 처럼: 앞으로 0.31 m/s 고정 · 옆 · 돌기 0 · 서기 · 멈춤 · 단 끝 멈춤 없음 (꺾인 계단의 길잡이 방향은 그대로)")
+parser.add_argument("--rigcmd", action="store_true", help="명령을 rig 처럼: 앞으로 0.31 m/s 고정 · 옆 · 돌기 0 · 서기 · 멈춤 · 단 끝 멈춤 없음 (※ 99-122: 돌기 범위 0 때문에 꺾인 계단의 길잡이 돌기도 0 으로 잘림 — 고친 것은 --rigcmd2)")
+parser.add_argument("--rigcmd2", action="store_true", help="99-123: --rigcmd 와 같되 돌기 범위를 학습 그대로 둠 (꺾인 계단의 길잡이 방향이 돌기 명령으로 살아남음) · 길잡이 없는 개의 돌기는 0")
 parser.add_argument("--nonoise", action="store_true", help="관측 잡음을 끔 (rig 는 잡음 없이 줌)")
 parser.add_argument("--implicit", action="store_true", help="관절을 rig 처럼 엔진 PD 로 (강성 25 · 감쇠 0.5 · 힘제한 23.5 · 학습은 DC 모터 흉내)")
 cli_args.add_rsl_rl_args(parser)
@@ -59,9 +60,23 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
         resume_path = retrieve_file_path(args_cli.checkpoint)
         var = []
-        if args_cli.rigcmd:
+        if args_cli.rigcmd and args_cli.rigcmd2:
+            raise SystemExit("✖ --rigcmd 와 --rigcmd2 는 함께 쓰지 않음")
+        if args_cli.rigcmd or args_cli.rigcmd2:
             c = env_cfg.commands.base_velocity
-            c.ranges.lin_vel_x, c.ranges.lin_vel_y, c.ranges.ang_vel_z = (0.31, 0.31), (0.0, 0.0), (0.0, 0.0)
+            ang0 = tuple(c.ranges.ang_vel_z)
+            c.ranges.lin_vel_x, c.ranges.lin_vel_y = (0.31, 0.31), (0.0, 0.0)
+            if args_cli.rigcmd:
+                c.ranges.ang_vel_z = (0.0, 0.0)          # 99-121 판: 길잡이의 돌기까지 0 으로 잘림 (99-122 의 흠 · 그대로 둠)
+            else:
+                # 99-123: 돌기 범위는 학습 그대로 (길잡이 heading → 돌기 명령이 이 범위로 잘리므로) · 뽑힌 돌기는 0 으로
+                cls = c.class_type
+                orig = cls._resample_command
+
+                def _resample_zero_ang(self, env_ids, _orig=orig):
+                    _orig(self, env_ids)
+                    self.vel_command_b[env_ids, 2] = 0.0
+                cls._resample_command = _resample_zero_ang
             c.rel_standing_envs = 0.0
             if hasattr(c, "rel_heading_envs"):
                 c.rel_heading_envs = 0.0
@@ -74,7 +89,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                     for at in ("EDGE_P", "P_BACK", "P_SLOW", "SHIFT_P", "DOWN_RATE"):
                         if at in cl.__dict__:
                             setattr(cl, at, 0.0)
-            var.append("rig 명령 (0.31 m/s · 멈춤 없음)")
+            var.append("rig 명령 (0.31 m/s · 멈춤 없음)" if args_cli.rigcmd else
+                       f"rig 명령2 (0.31 m/s · 멈춤 없음 · 뽑힌 돌기 0 · 길잡이 돌기는 범위 {ang0} 안에서 살림 · {c.class_type.__name__})")
         if args_cli.nonoise:
             env_cfg.observations.policy.enable_corruption = False
             var.append("관측 잡음 끔")
